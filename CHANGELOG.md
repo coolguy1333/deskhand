@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/coolguy1333/deskhand/compare/v1.1.0...v1.2.0) (2026-12-22)
+
+
+### Features
+
+* speak an agent's progress updates the moment it writes them ([a05bedf](https://github.com/coolguy1333/deskhand/commit/a05bedf4f6f57580cc19974cb64fa85477597366))
+* speak an agent's progress updates the moment it writes them ([1d70324](https://github.com/coolguy1333/deskhand/commit/1d70324cb13456c87584847e965d4983ae1068a4))
+
 ## [1.1.0](https://github.com/coolguy1333/deskhand/compare/v1.0.0...v1.1.0) (2026-12-22)
 
 
