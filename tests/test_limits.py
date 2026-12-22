@@ -1,0 +1,287 @@
+"""Claude usage-limit handling: python3 -m unittest discover -s tests
+
+The messages below are the exact ones Claude Code gave on this PC (copied from ~/.claude/projects session logs and
+the 12-18 voice agent 4013d5, whose run ended with the first one and was marked FAILED before pausing existed).
+Nothing here starts Claude or touches the real state: every file goes to a temporary folder.
+"""
+import datetime
+import os
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from vc import agents, config, daemon, llm  # noqa: E402
+
+REAL = [
+    "You've hit your 5-hour limit · resets 12am (America/New_York)",
+    "You've hit your 5-hour limit · resets 1:10am (America/New_York) · out of usage credits",
+    "You've hit your 5-hour limit · resets 6:10am (America/New_York) · out of usage credits",
+    "You've hit your weekly limit · resets Dec 4, 3am (America/New_York) · out of usage credits",
+]
+OLDER = ["Claude AI usage limit reached|1766210400", "You're out of extra usage · resets 3:40pm"]
+
+
+def fake_now(y, mo, d, h, mi):
+    class FakeDT(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(y, mo, d, h, mi)
+    return types.SimpleNamespace(datetime=FakeDT, timedelta=datetime.timedelta)
+
+
+def ts(y, mo, d, h, mi, s=30):
+    return datetime.datetime(y, mo, d, h, mi, s).timestamp()
+
+
+class Isolated(unittest.TestCase):
+    """Every state file in a temp folder; Claude never started; llm's 'is Claude out' state restored after."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vc-limits-")
+        self.cloud = dict(llm._cloud)
+        for obj, name, val in ((agents, "SAVED", "agents.json"), (agents, "SHELVED", "shelved.json"),
+                               (agents, "AGENT_LOG", "agents.log"), (llm, "CLOUD_FILE", "cloud.json"),
+                               (config, "LOG", "daemon.log"), (config, "RUN_DIR", "run")):
+            p = mock.patch.object(obj, name, os.path.join(self.tmp, val))
+            p.start()
+            self.addCleanup(p.stop)
+        os.makedirs(config.RUN_DIR, exist_ok=True)
+        self.resumed = []
+        p = mock.patch.object(agents.Agent, "start", lambda a, prompt: self.resumed.append((a.id, prompt)))
+        p.start()
+        self.addCleanup(p.stop)
+        self.m = agents.Manager(lambda a, finished: None)
+
+    def tearDown(self):
+        llm._cloud.clear()
+        llm._cloud.update(self.cloud)
+
+    def agent(self, aid, title="Deploy Turbo Rumble", status="stopped", ended=None, **extra):
+        d = {"id": aid, "task": f"{title} please", "title": title, "model": "sonnet", "session": f"sess-{aid}",
+             "started": (ended or time.time()) - 600, "ended": ended or time.time(), "status": status,
+             "work": os.path.join(self.tmp, "agents", aid), "cwd": self.tmp, **extra}
+        a = agents.Agent.restore(self.m, d)
+        self.m.agents.append(a)
+        return a
+
+
+class Detect(Isolated):
+    def test_real_messages_are_limits(self):
+        for msg in REAL + OLDER:
+            with self.subTest(msg=msg):
+                self.assertTrue(llm.LIMIT_RE.search(msg))
+                self.assertTrue(llm.note_cloud(msg))
+                self.assertFalse(llm.cloud_ok())
+                llm._cloud["down_until"] = 0
+
+    def test_real_answers_start_like_a_limit(self):
+        for msg in REAL:
+            self.assertTrue(llm.LIMIT_ANSWER.match(msg), msg)
+
+    def test_ordinary_text_is_not_a_limit(self):
+        for msg in ("I fixed the backup job and deployed v2.3.0.", "Rate the song five stars",
+                    "The printer is at 40 percent, about 25 minutes left."):
+            self.assertFalse(llm.note_cloud(msg), msg)
+
+
+class ResetTime(unittest.TestCase):
+    def at(self, now, text):
+        with mock.patch.object(llm, "datetime", fake_now(*now)):
+            return llm._reset_time(text)
+
+    def test_later_today(self):
+        self.assertEqual(self.at((2026, 12, 19, 10, 0), OLDER[1]), ts(2026, 12, 19, 15, 40))
+
+    def test_after_midnight(self):
+        self.assertEqual(self.at((2026, 12, 19, 23, 40), REAL[1]), ts(2026, 12, 20, 1, 10))
+        self.assertEqual(self.at((2026, 12, 19, 23, 40), REAL[0]), ts(2026, 12, 20, 0, 0))
+
+    def test_weekly_with_a_date(self):
+        self.assertEqual(self.at((2026, 12, 1, 9, 0), REAL[3]), ts(2026, 12, 4, 3, 0))
+
+    def test_weekly_into_next_year(self):
+        self.assertEqual(self.at((2026, 12, 30, 9, 0), "You've hit your weekly limit · resets Jan 2, 9am"),
+                         ts(2027, 1, 2, 9, 0))
+
+    def test_older_epoch_form(self):
+        self.assertEqual(llm._reset_time(OLDER[0]), 1766210400 + 30)
+
+    def test_no_time_given(self):
+        self.assertIsNone(llm._reset_time("Credit balance is too low"))
+
+    def test_old_message_read_after_its_reset(self):
+        # 12-20: "resets 10pm" read at 10:27 PM is stale, not tomorrow 10 PM
+        msg = "You've hit your 5-hour limit · resets 10pm (America/New_York)"
+        self.assertEqual(self.at((2026, 12, 20, 22, 27), msg), ts(2026, 12, 20, 22, 0))
+
+
+class StaleNote(Isolated):
+    """Isolated: note_cloud writes cloud.json and the log (12-20: run unisolated it wrote the REAL ones)."""
+    def test_stale_message_only_waits_a_little(self):
+        msg = "You've hit your 5-hour limit · resets 10pm (America/New_York)"
+        with mock.patch.object(llm, "datetime", fake_now(2026, 12, 20, 22, 27)), \
+                mock.patch.object(llm.time, "time", return_value=ts(2026, 12, 20, 22, 27, 0)):
+            self.assertTrue(llm.note_cloud(msg))
+            self.assertLessEqual(llm._cloud["down_until"], ts(2026, 12, 20, 22, 42, 0) + 1)
+
+
+class StreamResults(Isolated):
+    """One `claude -p` run can print several results (a background task wakes the session after one)."""
+
+    def follow(self, results):
+        import json as _json
+        a = self.agent("s1", status="running")
+        os.makedirs(a.work, exist_ok=True)
+        a.run_n, a.proc, a.pid = 1, None, 0
+        a.stream = os.path.join(a.work, "stream-1.jsonl")
+        with open(a.stream, "w") as f:
+            for text, is_err in results:
+                f.write(_json.dumps({"type": "result", "result": text, "is_error": is_err}) + "\n")
+        got = []
+        with mock.patch.object(agents.Agent, "_finish", lambda self_, final, err: got.append((final, err))), \
+                mock.patch.object(agents, "pid_is_agent", return_value=False):
+            a._follow()
+        return got[0]
+
+    def test_later_success_clears_earlier_limit(self):
+        final, err = self.follow([(REAL[0], True), ("All done.\nSPOKEN: Done.", False)])
+        self.assertEqual(err, "")
+        self.assertTrue(final.startswith("All done."))
+
+    def test_limit_as_last_result_still_counts(self):
+        final, err = self.follow([("Step one done.", False), (REAL[0], True)])
+        self.assertEqual(err, REAL[0])
+
+
+class Finish(Isolated):
+    """How an agent's run ends when Claude Code reports the limit (result event: is_error true, result = message)."""
+
+    def test_limit_pauses_instead_of_failing(self):
+        for msg in REAL:
+            with self.subTest(msg=msg):
+                a = self.agent("a" + str(REAL.index(msg)), status="running")
+                a._finish(msg, msg)
+                self.assertEqual(a.status, "stopped")
+                self.assertTrue(a.limit_paused)
+                self.assertIn("paused", a.spoken)
+                llm._cloud["down_until"] = 0
+
+    def test_limit_only_in_the_error(self):
+        a = self.agent("b1", status="running")
+        a._finish("", "You're out of extra usage · resets 3:40pm")
+        self.assertTrue(a.limit_paused)
+
+    def test_other_errors_still_fail(self):
+        a = self.agent("b2", status="running")
+        a._finish("", "API Error: 500 internal server error")
+        self.assertEqual(a.status, "failed")
+        self.assertFalse(a.limit_paused)
+
+    def test_report_that_mentions_limits_is_done(self):
+        a = self.agent("b3", status="running")
+        a._finish("I raised the upload size limit and deployed it.\nSPOKEN: Done, the limit is higher now.", "")
+        self.assertEqual(a.status, "done")
+
+
+class Resume(Isolated):
+    def test_paused_today_carries_on(self):
+        a = self.agent("c1", ended=time.time() - 2 * 3600, limit_paused=True)
+        back, saved = self.m.resume_limit_paused()
+        self.assertEqual([x.id for x in back], ["c1"])
+        self.assertEqual(saved, [])
+        self.assertFalse(a.limit_paused)
+        self.assertEqual(self.resumed[0][0], "c1")
+        self.assertIn("usage limit ran out", self.resumed[0][1])
+
+    def test_paused_over_a_day_is_saved_not_dropped(self):
+        a = self.agent("c2", title="Set Up iOS Testing", ended=time.time() - 30 * 3600, limit_paused=True)
+        with open(a.inbox, "w") as f:
+            f.write("use the bigger disk\n\n")
+        back, saved = self.m.resume_limit_paused()
+        self.assertEqual(back, [])
+        self.assertEqual([x.id for x in saved], ["c2"])
+        self.assertNotIn(a, self.m.agents)
+        self.assertEqual(self.resumed, [])
+        rows = self.m.shelved()
+        self.assertEqual(rows[0]["id"], "c2")
+        self.assertEqual(rows[0]["session"], "sess-c2")
+        self.assertEqual(rows[0]["inbox"], ["use the bigger disk"])
+        # still there after a restart, however old
+        self.assertEqual(agents.Manager(lambda *_: None).shelved()[0]["id"], "c2")
+
+    def test_saved_one_comes_back_when_told(self):
+        self.agent("c3", title="Set Up iOS Testing", ended=time.time() - 30 * 3600, limit_paused=True)
+        self.m.resume_limit_paused()
+        a = self.m.unshelve("c3")
+        self.assertIn(a, self.m.agents)
+        self.assertEqual(self.m.shelved(), [])
+        self.assertEqual(a.session, "sess-c3")
+        self.assertEqual(a.tell("carry on with that"), "resumed")
+        prompt = self.resumed[-1][1]
+        self.assertIn("saved for later", prompt)
+        self.assertIn("carry on with that", prompt)
+
+    def test_old_paused_agents_survive_a_restart(self):
+        self.agent("c4", ended=time.time() - 3 * 86400, limit_paused=True).started = time.time() - 4 * 86400
+        self.m.save()
+        again = agents.Manager(lambda *_: None)
+        self.assertEqual([a.id for a in again.agents if a.limit_paused], ["c4"])
+
+
+class PickSaved(Isolated):
+    """'carry on with the iOS testing job' finds a saved-for-later agent; vague words never wake one."""
+
+    def app(self):
+        return types.SimpleNamespace(agents=self.m, cfg={})
+
+    def test_named_one_is_taken_back(self):
+        self.agent("d1", title="Set Up iOS Testing", ended=time.time() - 30 * 3600, limit_paused=True)
+        self.m.resume_limit_paused()
+        a = daemon.App.pick_agent(self.app(), "iOS testing")
+        self.assertIsNotNone(a)
+        self.assertEqual(a.id, "d1")
+        self.assertEqual(self.m.shelved(), [])
+
+    def test_vague_words_leave_it_saved(self):
+        self.agent("d2", title="Set Up iOS Testing", ended=time.time() - 30 * 3600, limit_paused=True)
+        self.m.resume_limit_paused()
+        self.assertIsNone(daemon.App.pick_agent(self.app(), "", "carry on"))
+        self.assertEqual(len(self.m.shelved()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class SendQueuedNow(Isolated):
+    """Watch-live Ctrl+Enter on an empty box: what is queued in inbox.txt is sent as an interrupt."""
+
+    def test_queued_messages_become_one_interrupt(self):
+        a = self.agent("q1", pid=4242)
+        a.status = "running"                    # restore() demotes it without a live stream file
+        os.makedirs(a.work, exist_ok=True)
+        with open(a.inbox, "w") as f:
+            f.write("check the logs first\n\nthen restart it\n\n")
+        got = []
+        with mock.patch.object(agents.Agent, "_alive", lambda self: True), \
+                mock.patch.object(agents.Agent, "_interrupt", lambda self, w: got.append(w) or "interrupted"):
+            self.assertEqual(a.send_queued_now(), "interrupted")
+        self.assertEqual(got, ["check the logs first / then restart it"])
+        self.assertFalse(os.path.exists(a.inbox))
+
+    def test_nothing_queued_or_not_running_leaves_inbox(self):
+        a = self.agent("q2", pid=4242)
+        a.status = "running"
+        os.makedirs(a.work, exist_ok=True)
+        with mock.patch.object(agents.Agent, "_alive", lambda self: True):
+            self.assertEqual(a.send_queued_now(), "nothing")
+        b = self.agent("q3", status="stopped")
+        os.makedirs(b.work, exist_ok=True)
+        with open(b.inbox, "w") as f:
+            f.write("later\n\n")
+        self.assertEqual(b.send_queued_now(), "nothing")
+        self.assertTrue(os.path.exists(b.inbox))

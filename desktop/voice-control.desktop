@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Voice Control
+GenericName=Voice assistant
+Comment=Talk to your desktop: hold a key and say what you want
+Exec=voice-control start
+Icon=audio-input-microphone
+Categories=Utility;Accessibility;
+Keywords=voice;assistant;speech;claude;
+StartupWMClass=voice-control-panel
+X-KDE-autostart-phase=2

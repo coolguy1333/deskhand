@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""vc-blank: a pure-black, cursorless, always-on-top full-screen window on every monitor.
+
+Started by the blank_screens tool as the user unit vc-blank-screen (inside systemd-inhibit, so the PC stays awake);
+stopping that unit brings the screens back. Black pixels on an OLED are off, so no burn-in, and DPMS is not
+touched (some monitors re-plug on wake, which can upset the GPU driver). Enter exits with code 42.
+"""
+import sys
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication, QWidget
+
+
+class Black(QWidget):
+    def keyPressEvent(self, e):  # noqa: N802 (Qt name)
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            app.exit(42)
+
+
+if "-h" in sys.argv or "--help" in sys.argv:
+    print(__doc__.strip())
+    sys.exit(0)
+app = QApplication(sys.argv)
+wins = []
+for screen in app.screens():
+    w = Black()
+    w.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+    pal = w.palette()
+    pal.setColor(QPalette.Window, QColor(0, 0, 0))
+    w.setPalette(pal)
+    w.setAutoFillBackground(True)
+    w.setCursor(Qt.BlankCursor)
+    w.setScreen(screen)
+    w.setGeometry(screen.geometry())
+    w.showFullScreen()
+    wins.append(w)
+sys.exit(app.exec())

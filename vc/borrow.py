@@ -1,0 +1,333 @@
+"""Act in one window without taking the computer away from the user (12-18).
+
+An agent (or dictation) types into ITS window, even when the user has clicked somewhere else since. For each short burst:
+  1. wait for a gap in their typing (no key or button held), then hold their keyboard and mouse: whatever they press
+     meanwhile is kept, not lost;
+  2. make the target window active, click / type there;
+  3. give them back their own window (when they were using the computer) and their pointer;
+  4. let go, and replay what they pressed meanwhile into THEIR window.
+A burst takes a fraction of a second; a watchdog lets go after HOLD_MAX seconds whatever happens, and the kernel
+drops a grab by itself if the process dies.
+"""
+import os
+import select
+import subprocess
+import threading
+import time
+
+HOLD_MAX = 25.0
+_DEVS = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control", "his-keyboards")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+
+
+# ------------------------------------------------------------------ windows (KWin scripting)
+def kwin(js):
+    """Run a KWin script; -> the lines it out()-ed."""
+    os.makedirs(RUN, exist_ok=True)
+    name = "vcb" + str(time.time_ns())
+    path = os.path.join(RUN, name + ".js")
+    with open(path, "w") as f:
+        f.write("function out(s) { print('VCB:%s:' + s); }\n" % name + js + "\nout('__end');\n")
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 1))
+    try:
+        sid = subprocess.run(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", path, name],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        subprocess.run(["qdbus6", "org.kde.KWin", f"/Scripting/Script{sid}", "org.kde.kwin.Script.run"],
+                       capture_output=True, timeout=5)
+        tag, rows = f"VCB:{name}:", []
+        for _ in range(40):
+            time.sleep(0.02)
+            j = subprocess.run(["journalctl", "--user", "-t", "kwin_wayland", "--since", since, "-o", "cat", "--no-pager"],
+                               capture_output=True, text=True, timeout=5)
+            rows = [l.split(tag, 1)[1] for l in j.stdout.splitlines() if tag in l]
+            if rows and rows[-1] == "__end":
+                break
+        subprocess.Popen(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", name],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return [r for r in rows if r != "__end"]
+    except (OSError, subprocess.SubprocessError):
+        return []
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def active():
+    """-> {"id", "cls", "title"} of the window with keyboard focus, or None."""
+    rows = kwin("var w = workspace.activeWindow; if (w) out(w.internalId + '\\t' + w.resourceClass + '\\t' + w.caption);")
+    if not rows:
+        return None
+    p = (rows[0].split("\t") + ["", "", ""])[:3]
+    return {"id": p[0], "cls": p[1], "title": p[2]}
+
+
+def activate(wid):
+    """Give keyboard focus to the window with this id. -> True if it still exists."""
+    if not wid:
+        return False
+    rows = kwin("var l = workspace.windowList(); for (var i = 0; i < l.length; i++) { if (String(l[i].internalId) == "
+                f"'{wid}') {{ workspace.activeWindow = l[i]; out('ok'); break; }} }}")
+    return rows == ["ok"]
+
+
+HIS_INPUT = os.path.join(RUN, "his-input")
+
+
+def watch_his_input():
+    """(voice-control daemon thread) Touch HIS_INPUT whenever the user uses their own keyboard or mouse: only WHEN, never
+    what. KDE's idle time cannot tell: an agent's clicks reset it too."""
+    import evdev
+    while True:
+        try:
+            devs = {d.fd: d for d in _his_devices()}
+            last, listed = 0.0, time.time()
+            while devs and time.time() - listed < 60:          # look for new devices every minute
+                r, _, _ = select.select(list(devs), [], [], 30)
+                for fd in r:
+                    try:
+                        for _ev in devs[fd].read():
+                            pass
+                    except OSError:
+                        devs.pop(fd, None)
+                if r and time.time() - last > 1:
+                    last = time.time()
+                    with open(HIS_INPUT, "w"):
+                        pass
+            for d in devs.values():
+                d.close()
+            if devs:
+                continue                   # a minute is up: list again (straight away)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(10)                     # no devices / an error: look again in a bit
+        continue
+
+
+def idle_ms():
+    """How long since THE USER last used their keyboard or mouse."""
+    try:
+        return int((time.time() - os.path.getmtime(HIS_INPUT)) * 1000)
+    except OSError:
+        pass
+    try:
+        r = subprocess.run(["qdbus6", "org.freedesktop.ScreenSaver", "/ScreenSaver",
+                            "org.freedesktop.ScreenSaver.GetSessionIdleTime"], capture_output=True, text=True, timeout=3)
+        return int(r.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 10 ** 9
+
+
+# ------------------------------------------------------------------ the user's keyboard and mouse
+def _his_devices(with_mouse=True):
+    """The user's physical keyboards (and mice) (never the touchscreen, ydotool, gkeybind or streaming devices)."""
+    import evdev
+    from evdev import ecodes as e
+    if not with_mouse:                    # the keyboards are looked up once (0.25 s) and remembered
+        try:
+            paths = open(_DEVS).read().split()
+            if paths and time.time() - os.path.getmtime(_DEVS) < 600:
+                return [evdev.InputDevice(p) for p in paths]
+        except OSError:
+            pass
+    out = []
+    for p in evdev.list_devices():
+        try:
+            d = evdev.InputDevice(p)
+        except OSError:
+            continue
+        caps = d.capabilities()
+        keys = caps.get(e.EV_KEY, [])
+        kbd = e.KEY_A in keys and e.KEY_SPACE in keys
+        mouse = e.BTN_LEFT in keys and e.EV_REL in caps
+        if not (kbd or (mouse and with_mouse)) or not d.phys or "touch" in d.name.lower() or \
+                e.EV_ABS in caps and not kbd:
+            d.close()
+            continue
+        out.append(d)
+    if not with_mouse:
+        try:
+            with open(_DEVS, "w") as f:
+                f.write("\n".join(d.path for d in out))
+        except OSError:
+            pass
+    return out
+
+
+class Hold:
+    """with Hold(): their keyboard and mouse are held for the block; what they pressed is replayed afterwards."""
+
+    def __init__(self, wait_gap=1.5):
+        self.wait_gap = wait_gap
+        self.devs, self.clones, self.buf = [], {}, []
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        try:
+            from evdev import UInput
+            self.devs = _his_devices(with_mouse=False)     # only their KEYBOARD is held: their mouse stays theirs
+        except Exception:  # noqa: BLE001  no evdev / no permission: act without holding
+            self.devs = []
+            return self
+        # wait for a gap: never cut in while they hold a key or button (mid-word, mid-drag)
+        end = time.time() + self.wait_gap
+        while time.time() < end and any(self._held(d) for d in self.devs):
+            time.sleep(0.03)
+        self._uinput = UInput
+        grabbed = []
+        for d in self.devs:
+            try:
+                d.grab()
+                grabbed.append(d)
+            except OSError:
+                d.close()
+        self.devs = grabbed
+        self.t0 = time.time()
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+        return self
+
+    @staticmethod
+    def _held(d):
+        try:
+            return bool(d.active_keys())
+        except OSError:
+            return False
+
+    def _read(self):
+        from evdev import ecodes as e
+        fds = {d.fd: d for d in self.devs}
+        while fds and not self._stop.is_set():
+            if time.time() - self.t0 > HOLD_MAX:          # watchdog: never keep their input
+                self._release()
+                return
+            r, _, _ = select.select(list(fds), [], [], 0.1)
+            for fd in r:
+                d = fds[fd]
+                try:
+                    for ev in d.read():
+                        if ev.type == e.EV_KEY and ev.value == 2:     # key repeat: the compositor makes its own
+                            continue
+                        if ev.type == e.EV_MSC:
+                            continue
+                        with self._lock:
+                            self.buf.append((d.path, ev.type, ev.code, ev.value))
+                except OSError:
+                    fds.pop(fd, None)
+
+    def _release(self):
+        with self._lock:
+            for d in self.devs:
+                try:
+                    d.ungrab()
+                except OSError:
+                    pass
+
+    def __exit__(self, *exc):
+        if not self.devs:
+            return False
+        self._stop.set()
+        self.thread.join(1)
+        self._release()
+        with self._lock:
+            buf, self.buf = self.buf, []
+        if buf:
+            for d in self.devs:                             # a replay keyboard only when they typed meanwhile
+                if any(p == d.path for p, *_ in buf):
+                    try:
+                        self.clones[d.path] = self._uinput.from_device(d, name="voice-control replay")
+                    except Exception:  # noqa: BLE001
+                        pass
+            time.sleep(0.15)                                # let the compositor take the new device
+            for path, t, c, v in buf:                       # what they pressed meanwhile, in order, into their window
+                ui = self.clones.get(path)
+                if ui:
+                    ui.write(t, c, v)
+                    if t == 0:                             # EV_SYN
+                        time.sleep(0.004)
+            for ui in self.clones.values():
+                ui.syn()
+            time.sleep(0.1)
+        for ui in self.clones.values():
+            try:
+                ui.close()
+            except OSError:
+                pass
+        for d in self.devs:
+            try:
+                d.close()
+            except OSError:
+                pass
+        return False
+
+
+# ------------------------------------------------------------------ never while the user is using it
+QUIET = 15            # seconds without their keyboard / mouse before an agent may touch their screens
+WAIT_MAX = 90         # how long one action waits for that (an agent's command must not hang)
+
+
+def dictating():
+    """True while G4 is held: hotscribe runs a hotscribe-stream process only for the length of a press."""
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    if b"hotscribe-stream" in f.read(300):
+                        return True
+            except OSError:
+                pass
+    return False
+
+
+def he_is_busy():
+    """-> why the user is busy, or "" when the computer is free for an agent."""
+    if dictating():
+        return "dictating"
+    idle = idle_ms() / 1000
+    if idle < QUIET:
+        return "using the keyboard or mouse"
+    return ""
+
+
+def wait_until_free(limit=WAIT_MAX):
+    """Wait until the user has left the keyboard and mouse alone for QUIET seconds. -> "" when free, else why not."""
+    end = time.time() + limit
+    why = he_is_busy()
+    while why and time.time() < end:
+        time.sleep(1)
+        why = he_is_busy()
+    return why
+
+
+# ------------------------------------------------------------------ the whole thing
+class Borrow:
+    """with Borrow(target_id): focus is in target (if given) during the block; afterwards the user gets their window back
+    if they were using the computer. .after = the window that had focus at the end of the block (save it as the next
+    target)."""
+
+    def __init__(self, target=None, hold=True):
+        self.target, self.hold = target, Hold() if hold else None
+        self.mine = self.after = None
+
+    def __enter__(self):
+        self.busy = idle_ms() < 60_000                    # the user is at the computer
+        if self.hold:
+            self.hold.__enter__()
+        self.mine = active()
+        if self.target and (not self.mine or self.mine["id"] != self.target):
+            if activate(self.target):
+                time.sleep(0.08)
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.after = active()
+            if self.busy and self.mine and self.after and self.after["id"] != self.mine["id"]:
+                activate(self.mine["id"])                  # their window back
+                time.sleep(0.05)
+        finally:
+            if self.hold:
+                self.hold.__exit__(*exc)
+        return False

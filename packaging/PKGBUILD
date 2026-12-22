@@ -1,0 +1,40 @@
+# Arch package for voice-control, built from the GitHub release tarball.
+# Each release has a ready PKGBUILD attached with the tarball's checksum filled in;
+# use that one. This copy is the template the release workflow fills in.
+# After installing, run `voice-control-install` as your user (it writes the systemd user unit,
+# the autostart entry and example settings, and hooks into hotscribe), then `voice-control start`.
+pkgname=voice-control
+pkgver=1.0.0 # x-release-please-version
+pkgrel=1
+pkgdesc='Talk to your KDE desktop: a spoken assistant on a held key, with Claude agents that do real work'
+arch=('any')
+url='https://github.com/coolguy1333/voice-control'
+license=('LicenseRef-PolyForm-Noncommercial-1.0.0')
+depends=('bash' 'python' 'systemd' 'pyside6' 'python-xlib' 'python-evdev' 'python-pillow' 'libpulse'
+         'kscreen' 'qt6-tools' 'ydotool' 'curl')
+optdepends=('hotscribe: speech to text on the held key (needed for voice input; github.com/coolguy1333/hotscribe)'
+            'claude-code: the Claude Code CLI (needed: the brain, questions and agents)'
+            'python-numpy: sound level checks'
+            'layer-shell-qt: the assistant'"'"'s own pointer overlay'
+            'xorg-xwayland: hidden desks for agents'
+            'firefox: the browser on the agent desks'
+            'alacritty: live activity strip under each agent desk'
+            'konsole: the "watch live" agent window'
+            'wl-clipboard: copying from the agent window'
+            'libnotify: notifications'
+            'spectacle: screenshots'
+            'spotifast-bin: music commands'
+            'ollama: offline fallback model')
+source=("voice-control-v$pkgver-linux.tar.gz::$url/releases/download/v$pkgver/voice-control-v$pkgver-linux.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "voice-control-v$pkgver"
+  install -d "$pkgdir/usr/share/voice-control" "$pkgdir/usr/bin"
+  cp -r bin vc panel shim systemd desktop examples docs install.sh VERSION "$pkgdir/usr/share/voice-control/"
+  install -Dm644 desktop/voice-control.desktop "$pkgdir/usr/share/applications/voice-control.desktop"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/voice-control/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/voice-control/LICENSE"
+  ln -s /usr/share/voice-control/install.sh "$pkgdir/usr/bin/voice-control-install"
+  ln -s /usr/share/voice-control/bin/voice-control "$pkgdir/usr/bin/voice-control"
+}

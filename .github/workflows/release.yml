@@ -1,0 +1,55 @@
+# release-please: on every push to main it opens or updates one release PR (next version + changelog).
+# Merging that PR bumps VERSION, tags vX.Y.Z and publishes the GitHub release. Nothing else publishes releases.
+# When it has just published one, the linux job attaches the tarball, the .deb, a filled-in PKGBUILD and SHA256SUMS.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    # Self-hosted homelab runner for our own branches; PRs from forks run on GitHub's runner so
+    # outside code never runs in the homelab.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","homelab"]') }}
+    timeout-minutes: 10
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  linux:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    # Self-hosted homelab runner for our own branches; PRs from forks run on GitHub's runner so
+    # outside code never runs in the homelab.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","homelab"]') }}
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+          persist-credentials: false
+      - name: Build and check the release files
+        run: packaging/build-release.sh "$TAG"
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${TAG#v}
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            "dist/voice-control-$TAG-linux.tar.gz" "dist/voice-control_${v}_all.deb" dist/PKGBUILD dist/SHA256SUMS

@@ -1,0 +1,153 @@
+#!/usr/bin/python3
+"""PreToolUse hook for voice-control agents (12-19): without user-screen-ok in the agent folder, block Bash commands
+that would drive the user's real mouse/keyboard directly (ydotool, xdotool, wtype, dotool, uinput, kdotool, qdbus key
+injection, or vc-screen click/type/key/drag/scroll/move/do). Looking (vc-screen shot/windows/screens/pos) is fine.
+
+12-20 rewrite: it used to grep the whole command text, so it blocked things that only MENTION those tools: `which
+xdotool`, a how-to note written with a heredoc that said "vc-screen click", `vc-screen windows | grep …; which
+kdotool`. Now only a tool that is actually RUN counts: the first word of each simple command (after env settings and
+wrappers like sudo/timeout/env), with $VAR / ${VAR} resolved from assignments earlier in the same command. Heredoc
+bodies written to cat/tee are data and are skipped. X tools aimed at an agent desk (DISPLAY=:77..:88) are fine."""
+import json
+import os
+import re
+import shlex
+import sys
+
+BAD_TOOLS = {"ydotool", "ydotoold", "xdotool", "wtype", "dotool", "dotoolc", "kdotool", "xte", "xvkbd",
+             "evemu-event", "evemu-play"}
+X_ONLY = {"xdotool", "xte", "xvkbd"}                   # these act on $DISPLAY: harmless on an agent desk
+ACTIONS = {"click", "type", "key", "drag", "scroll", "move", "do"}
+WRAPPERS = {"sudo", "env", "nohup", "exec", "setsid", "time", "nice", "ionice", "stdbuf", "command", "builtin",
+            "xargs", "flock", "unbuffer", "doas"}
+DESK_DISPLAY = re.compile(r"^:(?:7[7-9]|8[0-8])(?:\.0)?$")    # desks 1-12
+MSG = ("The user did not ask you to use their screen, so their mouse and keyboard are off limits: NOTHING was run. Work on your "
+       "own desk (vc-desk). Only if it truly cannot be done anywhere else, ask: NEEDS_PERMISSION: Use your screen "
+       "(mouse and keyboard) to <what>.")
+
+
+def strip_heredocs(cmd):
+    """Drop the bodies of heredocs that only feed text to cat/tee (notes, files): they are data, not commands."""
+    out, lines, i = [], cmd.split("\n"), 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        for m in re.finditer(r"<<-?\s*(['\"]?)(\w+)\1", line):
+            before = line[:m.start()]
+            data = re.search(r"(?:^|[;&|(]\s*)(?:cat|tee)\b[^;&|]*$", before)
+            tag = m.group(2)
+            body_end = i
+            while body_end < len(lines) and lines[body_end].strip() != tag:
+                body_end += 1
+            if data:
+                i = min(body_end + 1, len(lines))   # skip body and terminator
+            break
+    return "\n".join(out)
+
+
+def segments(cmd):
+    """Simple commands, split at ; & | && || newlines and inside $( ) / backticks / ( )."""
+    flat = re.sub(r"\$\(|`|\(|\)|\{\s|\s\}", "\n", cmd)
+    for part in re.split(r"\|\||&&|[;&|\n]", flat):
+        part = part.strip()
+        if part:
+            yield part
+
+
+def words(seg):
+    try:
+        return shlex.split(seg, comments=True)
+    except ValueError:
+        return seg.split()
+
+
+def check(cmd):
+    """-> reason string if the command would drive the user's real screens, else None."""
+    cmd = strip_heredocs(cmd)
+    if re.search(r"/dev/uinput|\b(?:pyautogui|pynput)\b", cmd) and not DESK_DISPLAY.search(
+            (re.search(r"\bDISPLAY=(\S+)", cmd) or [None, ""])[1] or ""):
+        return "uinput/pyautogui"
+    env = {}
+    display = os.environ.get("DISPLAY", "")
+    for seg in segments(cmd):
+        w = words(seg)
+        local_display = None
+        # leading assignments: VAR=value (remembered for later $VAR), export VAR=value
+        while w and (re.match(r"^[A-Za-z_]\w*=", w[0]) or w[0] in ("export", "local", "declare", "readonly")):
+            if "=" in w[0]:
+                k, v = w[0].split("=", 1)
+                env[k] = v
+                if k == "DISPLAY":
+                    local_display = v
+            w = w[1:]
+        if "DISPLAY" in env:
+            display = env["DISPLAY"]
+        if local_display is not None:
+            display = local_display
+        # wrappers (sudo, env, timeout 10, nice -n 5 …)
+        while w:
+            head = os.path.basename(w[0])
+            if head in WRAPPERS:
+                w = w[1:]
+                while w and (w[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", w[0])):
+                    if w[0].startswith("DISPLAY="):
+                        display = w[0].split("=", 1)[1]
+                    w = w[1:]
+                continue
+            if head == "timeout":
+                w = w[1:]
+                while w and (w[0].startswith("-") or re.match(r"^\d+(\.\d+)?[smhd]?$", w[0])):
+                    w = w[1:]
+                continue
+            break
+        if not w:
+            continue
+        first = re.sub(r"\$\{?(\w+)\}?", lambda m: env.get(m.group(1), m.group(0)), w[0])
+        first = os.path.expanduser(first)
+        tool = os.path.basename(first)
+        if tool in ("bash", "sh", "zsh", "dash", "fish") and "-c" in w[1:]:
+            i = w.index("-c")
+            if i + 1 < len(w):
+                inner = check(" ".join(f"{k}={shlex.quote(v)};" for k, v in env.items()) + w[i + 1])
+                if inner:
+                    return inner
+            continue
+        if tool in BAD_TOOLS:
+            if tool in X_ONLY and DESK_DISPLAY.match(display or ""):
+                continue
+            return tool
+        if tool == "vc-screen":
+            rest = [x for x in w[1:] if not x.startswith("--")]
+            if rest and rest[0] in ACTIONS:
+                return "vc-screen " + rest[0]
+        if tool == "qdbus6" or tool == "qdbus":
+            if re.search(r"\b(?:org\.kde\.kglobalaccel|invokeShortcut|KeyboardLayouts)\b", seg) is None and \
+                    re.search(r"\b(?:sendKey|keyPress|fake(?:Key|Input))\b", seg, re.I):
+                return "qdbus key injection"
+    return None
+
+
+def main():
+    try:
+        d = json.load(sys.stdin)
+    except Exception:
+        sys.exit(0)
+    work = os.environ.get("VC_AGENT_WORK", "")
+    if not work or os.path.exists(os.path.join(work, "user-screen-ok")):
+        sys.exit(0)
+    if d.get("tool_name") != "Bash":
+        sys.exit(0)
+    cmd = (d.get("tool_input") or {}).get("command", "")
+    try:
+        hit = check(cmd)
+    except Exception:  # noqa: BLE001  - never fail open: fall back to the old whole-text match
+        hit = re.search(r"\b(?:ydotoold?|xdotool|wtype|dotool|kdotool|xte|xvkbd|pyautogui|pynput)\b|/dev/uinput|"
+                        r"vc-screen\s+(?:--\S+\s+)*(?:click|type|key|drag|scroll|move|do)\b", cmd)
+    if hit:
+        print(MSG, file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

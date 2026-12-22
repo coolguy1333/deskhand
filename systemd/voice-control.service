@@ -1,0 +1,13 @@
+# Template: install.sh writes ~/.config/systemd/user/voice-control.service with @APP@ = the app folder.
+[Unit]
+Description=voice-control daemon (spoken commands on a held key)
+# Started by the login autostart entry (voice-control start), never by default.target:
+# it must not pull the graphical session up early.
+
+[Service]
+WorkingDirectory=@APP@
+ExecStart=/usr/bin/python3 -m vc.daemon
+Restart=on-failure
+RestartSec=3
+# Agents run in their own scopes and survive a restart; the daemon itself stops quickly
+TimeoutStopSec=15

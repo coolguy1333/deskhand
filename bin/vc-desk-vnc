@@ -1,0 +1,162 @@
+#!/usr/bin/python3
+"""vc-desk-vnc HOST:PORT [title]: a VIEW-ONLY window showing a VM's screen (any VNC server without a password,
+e.g. QEMU's `-vnc 127.0.0.1:0` = port 5900) on an agent desk, so the user can watch what the agent does in the VM.
+
+It never sends keys or clicks (the agent drives the VM its own way), joins as a SHARED client (never kicks the
+agent's own connection off) and reconnects by itself when the VM restarts. Started by `vc-desk vnc`.
+"""
+import os
+import socket
+import struct
+import sys
+import threading
+import time
+
+import numpy as np
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import QApplication, QLabel
+
+ADDR = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1:5900"
+TITLE = sys.argv[2] if len(sys.argv) > 2 else "VM"
+HOST, _, PORT = ADDR.rpartition(":")
+HOST, PORT = HOST or "127.0.0.1", int(PORT or 5900)
+
+
+class Feed:
+    def __init__(self):
+        self.fb = None              # numpy (h, w, 4) BGRX
+        self.lock = threading.Lock()
+        self.dirty = False
+        self.state = "connecting"
+
+    def recv(self, s, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = s.recv(min(1 << 20, n - len(buf)))
+            if not chunk:
+                raise ConnectionError("closed")
+            buf += chunk
+        return bytes(buf)
+
+    def session(self):
+        s = socket.create_connection((HOST, PORT), timeout=10)
+        s.settimeout(None)
+        try:
+            ver = self.recv(s, 12)
+            if not ver.startswith(b"RFB "):
+                raise ConnectionError("not a VNC server")
+            minor = int(ver[8:11])
+            minor = 8 if minor >= 8 else (7 if minor == 7 else 3)
+            s.sendall(b"RFB 003.%03d\n" % minor)
+            if minor == 3:
+                (sec,) = struct.unpack(">I", self.recv(s, 4))
+                if sec != 1:
+                    raise ConnectionError("the VM's screen needs a password")
+            else:
+                (n,) = struct.unpack(">B", self.recv(s, 1))
+                if n == 0:
+                    raise ConnectionError("refused")
+                types = self.recv(s, n)
+                if 1 not in types:
+                    raise ConnectionError("the VM's screen needs a password")
+                s.sendall(b"\x01")
+                if minor == 8:
+                    (res,) = struct.unpack(">I", self.recv(s, 4))
+                    if res:
+                        raise ConnectionError("refused")
+            s.sendall(b"\x01")                                    # shared: never disconnect other viewers
+            w, h = struct.unpack(">HH", self.recv(s, 4))
+            self.recv(s, 16)
+            (nl,) = struct.unpack(">I", self.recv(s, 4))
+            self.recv(s, nl)
+            # 32-bit true colour, little endian, R<<16 G<<8 B: bytes are B,G,R,X = QImage RGB32
+            s.sendall(struct.pack(">BxxxBBBBHHHBBBxxx", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0))
+            encs = [0, 1, -223]                                    # raw, copyrect, desktop size
+            s.sendall(struct.pack(">BxH", 2, len(encs)) + b"".join(struct.pack(">i", e) for e in encs))
+            with self.lock:
+                self.fb = np.zeros((h, w, 4), np.uint8)
+            self.state = "live"
+            s.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
+            while True:
+                (kind,) = struct.unpack(">B", self.recv(s, 1))
+                if kind == 0:
+                    _, n = struct.unpack(">BH", self.recv(s, 3))
+                    for _ in range(n):
+                        x, y, rw, rh, enc = struct.unpack(">HHHHi", self.recv(s, 12))
+                        if enc == 0:
+                            px = np.frombuffer(self.recv(s, rw * rh * 4), np.uint8).reshape(rh, rw, 4)
+                            with self.lock:
+                                self.fb[y:y + rh, x:x + rw] = px
+                        elif enc == 1:
+                            sx, sy = struct.unpack(">HH", self.recv(s, 4))
+                            with self.lock:
+                                self.fb[y:y + rh, x:x + rw] = self.fb[sy:sy + rh, sx:sx + rw].copy()
+                        elif enc == -223:
+                            w, h = rw, rh
+                            with self.lock:
+                                self.fb = np.zeros((h, w, 4), np.uint8)
+                        else:
+                            raise ConnectionError(f"unexpected encoding {enc}")
+                    self.dirty = True
+                    s.sendall(struct.pack(">BBHHHH", 3, 1, 0, 0, w, h))
+                elif kind == 1:
+                    _, _first, n = struct.unpack(">BHH", self.recv(s, 5))
+                    self.recv(s, n * 6)
+                elif kind == 2:
+                    pass
+                elif kind == 3:
+                    self.recv(s, 3)
+                    (ln,) = struct.unpack(">I", self.recv(s, 4))
+                    self.recv(s, ln)
+                else:
+                    raise ConnectionError(f"unexpected message {kind}")
+        finally:
+            s.close()
+
+    def run(self):
+        while True:
+            try:
+                self.session()
+            except (OSError, ConnectionError, struct.error, ValueError) as e:
+                self.state = f"waiting: {e}" if str(e) else "waiting"
+            self.dirty = True
+            time.sleep(2)
+
+
+def main():
+    app = QApplication(sys.argv[:1])
+    feed = Feed()
+    threading.Thread(target=feed.run, daemon=True).start()
+    lab = QLabel()
+    lab.setWindowTitle(f"VM screen: {TITLE} ({ADDR}) - view only")
+    lab.setAlignment(Qt.AlignCenter)
+    lab.setStyleSheet("background: #0d0d0c; color: #8a8a85; font-size: 16px;")
+    lab.setMinimumSize(320, 240)
+    lab.resize(1080, 900)
+
+    def tick():
+        if not feed.dirty:
+            return
+        feed.dirty = False
+        if feed.state != "live" or feed.fb is None:
+            lab.setPixmap(QPixmap())
+            lab.setText(f"{TITLE}: waiting for the VM's screen on {ADDR}…\n{feed.state}")
+            return
+        with feed.lock:
+            arr = feed.fb.copy()
+        h, w = arr.shape[:2]
+        img = QImage(arr.data, w, h, w * 4, QImage.Format_RGB32)
+        lab.setPixmap(QPixmap.fromImage(img).scaled(lab.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    t = QTimer()
+    t.timeout.connect(tick)
+    t.start(150)
+    lab.resizeEvent = lambda _e: setattr(feed, "dirty", True)
+    lab.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    main()
