@@ -7,6 +7,11 @@
   deskhand state            print the daemon state as JSON
   deskhand watch            print events as they happen
   deskhand panel            open the panel window
+  deskhand questions        list what agents are waiting to ask you, with their choices
+  deskhand answer [ID] <answer>
+                            answer an agent's question: a number or numbers ("2", "1 3"), an option's
+                            name, yes/no, or your own words. ID (from `questions`) can be left out when
+                            only one agent is waiting.
 """
 import json
 import os
@@ -32,6 +37,55 @@ def send(msg, stream=False):
         print(line.rstrip(), flush=True)
 
 
+def asking():
+    return [x for x in (send({"op": "state"}).get("agents") or []) if x.get("status") == "waiting" and x.get("ask")]
+
+
+def show_question(a):
+    q = a["ask"]
+    kind = q.get("kind") or "yesno"
+    print(f"[{a['id']}] {a.get('title', '')}")
+    print(f"  {'Wants to' if kind == 'yesno' else 'Asks'}: {q.get('what', '')}")
+    if q.get("why"):
+        print(f"  Why: {q['why']}")
+    for i, o in enumerate(["Yes", "No"] if kind == "yesno" else q.get("options") or [], 1):
+        print(f"    {i}. {o}")
+    print("  " + {"yesno": "Answer: yes, no, or your own words",
+                  "choice": "Answer: a number, an option, or your own words",
+                  "multi": "Answer: one or more numbers (\"1 3\"), options, \"all\", or your own words",
+                  }.get(kind, "Answer: your own words"))
+    print()
+
+
+def answer(args):
+    waiting = asking()
+    target = next((x for x in waiting if x["id"] == args[0]), None) if len(args) > 1 else None
+    if target:
+        args = args[1:]
+    elif len(waiting) == 1:
+        target = waiting[0]
+    else:
+        print("No agent is waiting on you." if not waiting else
+              "More than one agent is waiting: put its ID first (see `deskhand questions`).")
+        for x in waiting:
+            show_question(x)
+        return 1
+    text = " ".join(args).strip()
+    q = target["ask"]
+    kind = q.get("kind") or "yesno"
+    opts = q.get("options") or []
+    nums = text.replace(",", " ").split()
+    if kind == "yesno" and text in ("1", "2"):
+        text = "yes" if text == "1" else "no"
+    if opts and nums and all(n.isdigit() and 1 <= int(n) <= len(opts) for n in nums) \
+            and (kind == "multi" or len(nums) == 1):
+        r = send({"op": "agent_answer", "id": target["id"], "picks": [opts[int(n) - 1] for n in nums], "via": "terminal"})
+    else:                                          # yes/no, option names or own words: matched by the daemon
+        r = send({"op": "agent_tell", "id": target["id"], "text": text, "via": "terminal"})
+    print(r.get("say") or ("Sent." if r.get("ok") else "That didn't go through."))
+    return 0 if r.get("ok") else 1
+
+
 def main():
     a = sys.argv[1:]
     c = a[0] if a else "help"
@@ -50,6 +104,14 @@ def main():
         print(json.dumps(send({"op": "state"}), indent=2))
     elif c == "watch":
         send({"op": "subscribe"}, stream=True)
+    elif c in ("questions", "asks"):
+        waiting = asking()
+        if not waiting:
+            print("No agent is waiting on you.")
+        for a in waiting:
+            show_question(a)
+    elif c == "answer" and len(a) > 1:
+        return answer(a[1:])
     else:
         print(__doc__)
         return 0 if c in ("help", "-h", "--help") else 2

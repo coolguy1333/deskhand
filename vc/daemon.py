@@ -173,7 +173,12 @@ class App:
 
     def _pending_public(self):
         p = self.pending
-        return {"kind": p["kind"], "say": p["say"], "detail": p.get("detail", "")} if p else None
+        if not p:
+            return None
+        return {"kind": p["kind"], "say": p["say"], "detail": p.get("detail", ""),
+                "qkind": p.get("qkind", "yesno"), "options": list(p.get("options") or []),
+                "question": p.get("question", "")}
+
 
     def _load_history(self):
         try:
@@ -957,6 +962,10 @@ class App:
         ctx = self.context()
         m = intent.match(text, {"profiles": [], "last": (ctx[0], ctx[1]) if ctx else None})
         # 1. answers to something we asked
+        if (self.pending and self.pending.get("options") and self.pending.get("words")
+                and time.time() - self.pending["at"] < 180
+                and agents.match_options(text, self.pending["options"], self.pending.get("qkind") == "multi")):
+            return await self.reply_pending(text)       # "the second one", "printer b", "both" for an agent's choice
         if self.pending and m and m[0] == "confirm":
             return await self.resolve_pending(m[1]["answer"], text)
         if (self.pending and self.pending.get("words") and m is None
@@ -1398,10 +1407,13 @@ class App:
         return self.record(text, "custom", {"name": c["name"]}, res, "custom")
 
     # ------------------------------------------------------------------ confirmations
-    def ask_user(self, kind, say, yes, no=None, detail="", words=None):
-        """words: optional fn(text) for an answer that is more than yes or no (typed in the panel or spoken)."""
+    def ask_user(self, kind, say, yes, no=None, detail="", words=None, qkind="yesno", options=None, question="",
+                 choose=None):
+        """words: optional fn(text) for an answer that is more than yes or no (typed in the panel or spoken).
+        qkind "choice" / "multi" / "text" with options and choose(picks) for questions that are not yes/no."""
         item = {"kind": kind, "say": self.speakable(say), "yes": yes, "no": no, "detail": detail,
-                "at": time.time(), "words": words}
+                "at": time.time(), "words": words, "qkind": qkind, "options": list(options or []),
+                "question": question, "choose": choose}
         if self.pending:                    # one question at a time; the rest wait their turn
             self.pending_queue.append(item)
             return
@@ -1438,6 +1450,22 @@ class App:
         if res.get("say"):
             self.say(res["say"])
         self.record(text, "confirm", {"answer": answer, "about": p["kind"]}, res, "confirm")
+        if self.pending_queue and not self.pending:
+            self._ask(self.pending_queue.pop(0))
+
+    async def choose_pending(self, picks):
+        """Options tapped on the panel (or picked in a terminal) for the question on screen."""
+        p = self.pending
+        picks = [x for x in (picks or []) if str(x).strip()]
+        if not p or not picks or not p.get("choose"):
+            return
+        self.pending = None
+        self.emit({"event": "pending", "pending": None})
+        res = p["choose"](picks) or ok("Okay")
+        if res.get("say"):
+            self.say(res["say"])
+        self.record("(picked) " + ", ".join(map(str, picks)), "confirm", {"answer": picks, "about": p["kind"]}, res,
+                    "confirm")
         if self.pending_queue and not self.pending:
             self._ask(self.pending_queue.pop(0))
 
@@ -1527,6 +1555,28 @@ class App:
             self.record(f"(handed back by {a.title}) {task}", "agent", {"task": task}, r, "agent")
         self.loop.call_soon_threadsafe(go)
 
+    def ask_agent_question(self, a):
+        """An agent's question that is more than yes or no: pick one, pick several, or say/type an answer.
+        Spoken with its options; the panel shows them as buttons, Watch live as a list; a spoken or typed
+        reply that names options ("the second one", "printer b", "both") counts as picking them."""
+        q = a.ask
+        opts = q.get("options") or []
+        what = q["what"].rstrip()
+        if not re.search(r"[.?!]$", what):
+            what += "?"
+        if opts:
+            listed = ", ".join(opts[:-1]) + (", or " if len(opts) > 2 else " or ") + opts[-1]
+            say = f"{a.title.rstrip('.')} asks: {what} {listed}." + (" You can pick more than one." if q["kind"] == "multi" else "")
+        else:
+            say = f"{a.title.rstrip('.')} asks: {what}"
+        self.ask_user("agent:" + a.id, say,
+                      lambda: (a.answer(True), ok("Okay, I've passed that on."))[1],
+                      lambda: (a.answer(False), ok("Okay, I've passed that on."))[1],
+                      words=lambda t: (a.answer(None, t), ok("Okay, I've passed that on."))[1],
+                      detail=f"{a.title}\nAsks: {q['what']}" + (f"\nWhy: {q['why']}" if q.get("why") else ""),
+                      qkind=q["kind"], options=opts, question=q["what"],
+                      choose=lambda picks: (a.choose(picks), ok("Okay, I've passed that on."))[1])
+
     def _agent_changed(self, a, finished):
         self.emit({"event": "agent", "agent": a.public()})
         if not finished:
@@ -1536,7 +1586,9 @@ class App:
             if a.status in ("done", "failed", "stopped") and sleepwatch.on_agent_done(self, a):
                 self.set_status(self._idle_status())
                 return
-            if a.status == "waiting" and a.ask:
+            if a.status == "waiting" and a.ask and a.ask.get("kind", "yesno") != "yesno":
+                self.ask_agent_question(a)
+            elif a.status == "waiting" and a.ask:
                 self.ask_user("agent:" + a.id,
                               f"The agent needs permission to {a.ask['what'][:1].lower() + a.ask['what'][1:].rstrip('.')}"
                               f". {a.ask['why'].rstrip('.')}. Yes or no?",
@@ -1593,6 +1645,9 @@ class App:
             asyncio.ensure_future(self.handle(msg.get("text", ""), via=msg.get("via", "typed")))
             return {"ok": True}
         if op == "confirm":
+            if msg.get("picks"):
+                await self.choose_pending(msg["picks"])
+                return {"ok": True}
             if msg.get("text"):
                 asyncio.ensure_future(self.reply_pending(msg["text"]))
                 return {"ok": True}
@@ -1609,6 +1664,16 @@ class App:
             return {"ok": True, "how": how,
                     "say": "Stopped its current step; it has your queued messages now." if how == "interrupted"
                     else "Nothing queued to send right now."}
+        if op == "agent_answer":                   # Watch live / the terminal picked options of its question
+            a = self.agents.get(msg.get("id"))
+            picks = [x for x in (msg.get("picks") or []) if str(x).strip()]
+            if not (a and picks and a.status == "waiting" and a.ask):
+                return {"ok": False, "say": "It isn't waiting on a question."}
+            self.drop_agent_question(a)
+            a.choose(picks)
+            self.record("(picked) " + ", ".join(map(str, picks)), "agent_tell", {"which": a.title},
+                        ok("Passed on as your answer."), msg.get("via", "typed"))
+            return {"ok": True, "say": "That's its answer."}
         if op == "agent_tell":
             a = self.agents.get(msg.get("id"))
             text = " ".join(self.no_keycodes(str(msg.get("text") or "")).split())
