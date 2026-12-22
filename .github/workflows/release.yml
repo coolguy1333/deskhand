@@ -52,4 +52,4 @@ jobs:
         run: |
           v=${TAG#v}
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            "dist/voice-control-$TAG-linux.tar.gz" "dist/voice-control_${v}_all.deb" dist/PKGBUILD dist/SHA256SUMS
+            "dist/deskhand-$TAG-linux.tar.gz" "dist/deskhand_${v}_all.deb" dist/PKGBUILD dist/SHA256SUMS

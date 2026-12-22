@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Send requests to the running assistant as if spoken and print what it did.  tests/say.py "turn chat up" ..."""
 import json, os, select, socket, sys, time
-SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "voice-control", "daemon.sock")
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "deskhand", "daemon.sock")
 def say(text, wait=25, quiet_ok=True):
     s = socket.socket(socket.AF_UNIX); s.connect(SOCK)
     s.sendall(b'{"op":"subscribe"}\n'); buf = b""; t0 = time.time(); sent = False; out = None

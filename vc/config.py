@@ -1,4 +1,4 @@
-"""Paths and settings for voice-control."""
+"""Paths and settings for deskhand."""
 import json
 import os
 import subprocess
@@ -13,13 +13,13 @@ def _xdg(var, default):
     return v if v and os.path.isabs(v) else os.path.join(HOME, default)
 
 
-CONFIG_DIR = os.path.join(_xdg("XDG_CONFIG_HOME", ".config"), "voice-control")
-STATE_DIR = os.path.join(_xdg("XDG_STATE_HOME", os.path.join(".local", "state")), "voice-control")
-SHARE_DIR = os.path.join(_xdg("XDG_DATA_HOME", os.path.join(".local", "share")), "voice-control")
-CACHE_DIR = os.path.join(_xdg("XDG_CACHE_HOME", ".cache"), "voice-control")
+CONFIG_DIR = os.path.join(_xdg("XDG_CONFIG_HOME", ".config"), "deskhand")
+STATE_DIR = os.path.join(_xdg("XDG_STATE_HOME", os.path.join(".local", "state")), "deskhand")
+SHARE_DIR = os.path.join(_xdg("XDG_DATA_HOME", os.path.join(".local", "share")), "deskhand")
+CACHE_DIR = os.path.join(_xdg("XDG_CACHE_HOME", ".cache"), "deskhand")
 HOWTO_DIR = os.path.join(SHARE_DIR, "howto")              # short notes agents read and write (see README)
 AGENT_RULES = os.path.join(CONFIG_DIR, "agent-rules.md")  # your own extra rules for every agent (optional)
-RUN_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+RUN_DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 SOCKET = os.path.join(RUN_DIR, "daemon.sock")
 SETTINGS = os.path.join(CONFIG_DIR, "settings.json")
 COMMANDS = os.path.join(CONFIG_DIR, "commands.json")      # custom commands + learned phrasings

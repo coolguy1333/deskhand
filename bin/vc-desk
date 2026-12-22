@@ -30,7 +30,7 @@ agent can browse, download and upload without touching the user's screens, point
   vc-desk vnc --close                     close that view
   vc-desk windows                         list the windows on your desk (top one last)
   vc-desk raise <words>                   bring the window whose title has those words to the front
-  vc-desk activity <agent id>             (voice-control starts this itself) the live strip under the desk that
+  vc-desk activity <agent id>             (deskhand starts this itself) the live strip under the desk that
                                           shows what that agent is doing: every command, SSH/VM work and output
 
 X and Y are pixels in the picture `shot` saves (1:1, no scaling). The strip under the desk is not part of it. Every action waits by itself until the desk has
@@ -46,7 +46,7 @@ import subprocess
 import sys
 import time
 
-# Several desks, so agents never fight over one. voice-control gives each working agent its own: VC_DESK=1..N
+# Several desks, so agents never fight over one. deskhand gives each working agent its own: VC_DESK=1..N
 # (N = setting agent_desks). Desk 1 keeps the original names and the main browser
 # profile; the others get a copy of it (so they are signed in
 # wherever desk 1 is), and sign-ins made there are merged back into the main profile when they close.
@@ -54,7 +54,7 @@ DESKS = 12                       # hard cap (= vc.config.MAX_DESKS): displays :7
 
 
 def _pick_desk():
-    """VC_DESK, except for a voice agent: it always gets the desk voice-control gave it (<work>/desk), so an
+    """VC_DESK, except for a voice agent: it always gets the desk deskhand gave it (<work>/desk), so an
     agent that copies `VC_DESK=2` from a how-to note can't take another agent's desk and leave its own empty."""
     asked = os.environ.get("VC_DESK") or "1"
     work = os.environ.get("VC_AGENT_WORK")
@@ -89,9 +89,9 @@ FULL_H = H + STRIP               # so the user sees ALL of its work on the desk,
 ACT_CLASS = "vc-desk-activity"
 DISPLAY = f":{NUM}"
 TITLE = f"Xwayland on :{NUM}"
-RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 OUT = os.environ.get("VC_SCREEN_DIR") or os.path.join(RUN, "screen")
-SHARE = os.path.join(os.path.expanduser("~"), ".local", "share", "voice-control", "desk")
+SHARE = os.path.join(os.path.expanduser("~"), ".local", "share", "deskhand", "desk")
 MAIN_PROFILE = os.path.join(SHARE, "firefox")
 PROFILE = MAIN_PROFILE if DESK == 1 else os.path.join(SHARE, f"firefox{SFX}")
 USED = os.path.join(RUN, f"desk-used{SFX}")
@@ -155,7 +155,7 @@ def ensure():
                          capture_output=True, text=True).stdout.strip()
     subprocess.run(["qdbus6", "org.kde.KWin", f"/Scripting/Script{sid}", "org.kde.kwin.Script.run"],
                    capture_output=True)
-    r = subprocess.run(["systemd-run", "--user", "--collect", f"--unit={UNIT}", f"--description=Voice Control agent desk {DESK}",
+    r = subprocess.run(["systemd-run", "--user", "--collect", f"--unit={UNIT}", f"--description=Deskhand agent desk {DESK}",
                         "Xwayland", DISPLAY, "-geometry", f"{W}x{FULL_H}", "-decorate", "-ac", "-noreset"],
                        capture_output=True, text=True)
     if r.returncode:
@@ -576,7 +576,7 @@ def open_url(desk, url, new_tab=False, fresh=True):
         subprocess.run(["systemctl", "--user", "reset-failed", f"{FF_UNIT}.service"], capture_output=True)
         env = desk_env()
         cmd = ["systemd-run", "--user", "--collect", f"--unit={FF_UNIT}",
-               f"--description=Voice Control agent desk {DESK} browser", f"--property=PartOf={UNIT}.service"]
+               f"--description=Deskhand agent desk {DESK} browser", f"--property=PartOf={UNIT}.service"]
         for k in ("DISPLAY", "GDK_BACKEND", "MOZ_ENABLE_WAYLAND", "XDG_SESSION_TYPE"):
             cmd += ["-E", f"{k}={env[k]}"]
         cmd += ["-E", "WAYLAND_DISPLAY=", "-E", "GTK_USE_PORTAL=0", "-E", "GDK_DEBUG=no-portals", "firefox", "--new-instance", "--no-remote", "--profile", PROFILE,
@@ -691,7 +691,7 @@ def give_back(desk, url=None):
         print("ok: the page did not change, and their own tab still has it, so there is nothing to bring back.")
     else:
         subprocess.run(["systemd-run", "--user", "--collect", f"--unit=vc-desk-return-{time.time_ns()}",
-                        "--description=Voice Control: give a page back when the user is away",
+                        "--description=Deskhand: give a page back when the user is away",
                         sys.executable, os.path.abspath(__file__), "return-later", url],
                        capture_output=True, env=dict(os.environ, VC_DESK=str(DESK)))
         print(f"ok: {url} will open in their own Firefox as a new tab as soon as they step away from the computer "
@@ -716,7 +716,7 @@ def return_later(url):
 
 def activity(aid):
     """Put the live view of agent `aid` (vc-agent-view --desk) in the strip under the desk. Starts the desk if needed;
-    replaces the view of an agent that used this desk before. Runs as its own unit, so it outlives voice-control
+    replaces the view of an agent that used this desk before. Runs as its own unit, so it outlives deskhand
     restarts and stops with the desk."""
     if not re.fullmatch(r"[0-9a-f]{6}", aid or ""):
         die("activity needs an agent id")
@@ -736,7 +736,7 @@ def activity(aid):
     lines = max(8, (STRIP - 8) // 15)
     # the user manager's environment has WAYLAND_DISPLAY: drop it, or the terminal opens on THE USER'S screens
     r = subprocess.run(
-        ["systemd-run", "--user", "--collect", f"--unit={ACT_UNIT}", f"--description=Voice Control desk {DESK} activity",
+        ["systemd-run", "--user", "--collect", f"--unit={ACT_UNIT}", f"--description=Deskhand desk {DESK} activity",
          f"--property=PartOf={UNIT}.service",
          "env", "-u", "WAYLAND_DISPLAY", f"DISPLAY={DISPLAY}", "GDK_BACKEND=x11", "QT_QPA_PLATFORM=xcb",
          "alacritty", "--class", ACT_CLASS, "--title", "Agent activity",
@@ -768,7 +768,7 @@ def vnc(a):
         die("vnc needs HOST:PORT, e.g. vnc 127.0.0.1:5900")
     desk = Desk()
     r = subprocess.run(
-        ["systemd-run", "--user", "--collect", f"--unit={VNC_UNIT}", f"--description=Voice Control desk {DESK} VM view",
+        ["systemd-run", "--user", "--collect", f"--unit={VNC_UNIT}", f"--description=Deskhand desk {DESK} VM view",
          f"--property=PartOf={UNIT}.service",
          "env", "-u", "WAYLAND_DISPLAY", f"DISPLAY={DISPLAY}", "QT_QPA_PLATFORM=xcb",
          os.path.join(HERE, "vc-desk-vnc"), a[0], " ".join(a[1:]) or "VM"], capture_output=True, text=True)
@@ -781,7 +781,7 @@ def vnc(a):
     print("ok: the VM's screen is on your desk (view only). `vc-desk raise firefox` brings the browser back.")
 
 
-VIEW_PLACE = os.path.join(os.path.expanduser("~"), ".local", "state", "voice-control", "desk-view.json")
+VIEW_PLACE = os.path.join(os.path.expanduser("~"), ".local", "state", "deskhand", "desk-view.json")
 
 
 def save_view_place():
@@ -846,7 +846,7 @@ def show(yes):
         env = [f"--setenv={k}={os.environ[k]}" for k in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
                if os.environ.get(k)]
         r = subprocess.run(["systemd-run", "--user", "--collect", f"--unit={VIEW_UNIT}",
-                            f"--description=Voice Control desk {DESK} on their screen", f"--setenv=VC_DESK={DESK}",
+                            f"--description=Deskhand desk {DESK} on their screen", f"--setenv=VC_DESK={DESK}",
                             "--setenv=QT_QPA_PLATFORM=wayland", *env,
                             "python3", os.path.join(HERE, "vc-desk-view")], capture_output=True, text=True)
         if r.returncode:

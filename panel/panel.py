@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""voice-control panel: a small black touch window for the touchscreen.
+"""deskhand panel: a small black touch window for the touchscreen.
 
 Three tabs: Now (what it heard, what it said, what is running), Activity (one list of every request, agent task
 and Claude session, each opening to show what was done and how, plus Claude usage), Settings (everything that
@@ -24,7 +24,7 @@ ROOT_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 sys.path.insert(0, os.path.dirname(ROOT_BIN))
 from vc.config import blank_units, load as load_settings, touch_output  # noqa: E402  the touchscreen the panel lives on (setting touch_output)
 KEY = str(load_settings().get("talk_key") or "the talk key")     # the key you hold, as the panel names it
-SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control", "daemon.sock")
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand", "daemon.sock")
 # black background; cream text and Claude's terracotta accent
 BG, CARD, LINE, TEXT, DIM, ACCENT, WARN, BAD, GOOD, PURPLE, BLUE = (
     "#000000", "#141413", "#2b2a27", "#f5f4ed", "#9c988f", "#d97757", "#e8b34b", "#e5675f", "#8fbf7f", "#c9a7e8",
@@ -297,7 +297,7 @@ class Panel(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("root")
-        self.setWindowTitle("Voice Control")
+        self.setWindowTitle("Deskhand")
         # Docked (frameless, placed on the touchscreen) only when a touchscreen is set up (setting touch_output);
         # otherwise a normal window you move and size yourself, and the desktop remembers where you put it.
         self.docked = bool(touch_output())
@@ -431,7 +431,7 @@ class Panel(QWidget):
             a.triggered.connect(fn)
             menu.addAction(a)
         self.tray.setContextMenu(menu)
-        self.tray.setToolTip("Voice Control")
+        self.tray.setToolTip("Deskhand")
         self.tray.activated.connect(lambda r: self.toggle() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()
 
@@ -455,12 +455,12 @@ class Panel(QWidget):
         if not self.docked:
             return
         js = ('var p = null; workspace.windowList().forEach(function (w) { '
-              'if (w.resourceClass == "voice-control-panel" && w.normalWindow) p = w; }); '
+              'if (w.resourceClass == "deskhand-panel" && w.normalWindow) p = w; }); '
               'if (p) { var t = null; workspace.screens.forEach(function (o) { if (o.name == "%s") t = o; }); '
               'if (t) p.frameGeometry = {x: t.geometry.x + t.geometry.width - 331, y: t.geometry.y, width: 331, '
               'height: Math.min(450, t.geometry.height)}; }') % touch_output().replace('"', '')
         try:
-            path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "voice-control", "panel-place.js")
+            path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "deskhand", "panel-place.js")
             with open(path, "w") as f:
                 f.write(js)
             subprocess.Popen(["sh", "-c",
@@ -1310,8 +1310,8 @@ class Panel(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("voice-control-panel")
-    app.setDesktopFileName("voice-control-panel")
+    app.setApplicationName("deskhand-panel")
+    app.setDesktopFileName("deskhand-panel")
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(QSS)
     app.setFont(QFont("Noto Sans", 10))

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the Linux release files in dist/ and checks them:
-#   voice-control-vX.Y.Z-linux.tar.gz  the app (bin/, vc/, panel/, shim/, systemd/, desktop/, examples/, docs/,
+#   deskhand-vX.Y.Z-linux.tar.gz  the app (bin/, vc/, panel/, shim/, systemd/, desktop/, examples/, docs/,
 #                                      install.sh, README.md, LICENSE, VERSION); unpack and run ./install.sh
-#   voice-control_X.Y.Z_all.deb        Debian/Ubuntu package: the app in /usr/share/voice-control,
-#                                      /usr/bin/voice-control and /usr/bin/voice-control-install
+#   deskhand_X.Y.Z_all.deb        Debian/Ubuntu package: the app in /usr/share/deskhand,
+#                                      /usr/bin/deskhand and /usr/bin/deskhand-install
 #   PKGBUILD                           packaging/PKGBUILD with the version and checksum filled in (Arch)
 #   SHA256SUMS                         checksums of the tarball and the .deb
 # Usage: packaging/build-release.sh [vX.Y.Z]   (default: VERSION; must match it)
@@ -20,17 +20,17 @@ version=${version#v}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "bad version '$version'"
 [[ $version == "$current" ]] || die "asked for $version but VERSION says $current"
 
-name=voice-control-v$version
+name=deskhand-v$version
 tarball=$name-linux.tar.gz
-deb=voice-control_${version}_all.deb
+deb=deskhand_${version}_all.deb
 contents=(bin vc panel shim systemd desktop examples docs install.sh README.md LICENSE VERSION)
-required=(bin/voice-control bin/vc-desk bin/vc-screen bin/vc-agent-view bin/vc-agent-guard bin/vc-agent-inbox
+required=(bin/deskhand bin/vc-desk bin/vc-screen bin/vc-agent-view bin/vc-agent-guard bin/vc-agent-inbox
           bin/vc-launch bin/vc-cursor bin/vc-desk-view bin/vc-desk-vnc bin/vc-blank shim/ydotool
           vc/daemon.py vc/agents.py vc/config.py vc/tts_server.py panel/panel.py
-          systemd/voice-control.service systemd/vc-ollama.service desktop/voice-control.desktop
+          systemd/deskhand.service systemd/vc-ollama.service desktop/deskhand.desktop
           examples/settings.example.json examples/agent-rules.example.md examples/howto/README.md
           install.sh README.md LICENSE VERSION)
-executables=(bin/voice-control bin/vc-desk bin/vc-screen bin/vc-agent-view bin/vc-agent-guard bin/vc-agent-inbox
+executables=(bin/deskhand bin/vc-desk bin/vc-screen bin/vc-agent-view bin/vc-agent-guard bin/vc-agent-inbox
              bin/vc-launch bin/vc-cursor bin/vc-desk-view bin/vc-desk-vnc bin/vc-blank shim/ydotool install.sh)
 # SOURCE_DATE_EPOCH: the commit time, so the .deb is the same every time it is built from the same commit
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
@@ -47,15 +47,15 @@ trap 'rm -rf "$tmp"' EXIT
 tar -xzf "dist/$tarball" -C "$tmp"
 root=$tmp/$name
 pkg=$tmp/deb
-mkdir -p "$pkg/usr/share/voice-control" "$pkg/usr/bin" "$pkg/usr/share/applications" \
-         "$pkg/usr/share/doc/voice-control" "$pkg/DEBIAN"
+mkdir -p "$pkg/usr/share/deskhand" "$pkg/usr/bin" "$pkg/usr/share/applications" \
+         "$pkg/usr/share/doc/deskhand" "$pkg/DEBIAN"
 cp -a "$root/bin" "$root/vc" "$root/panel" "$root/shim" "$root/systemd" "$root/desktop" "$root/examples" \
-      "$root/docs" "$root/install.sh" "$root/VERSION" "$pkg/usr/share/voice-control/"
-install -m644 "$root/desktop/voice-control.desktop" "$pkg/usr/share/applications/voice-control.desktop"
-install -m644 "$root/README.md" "$pkg/usr/share/doc/voice-control/README.md"
-install -m644 "$root/LICENSE" "$pkg/usr/share/doc/voice-control/copyright"
-ln -s /usr/share/voice-control/install.sh "$pkg/usr/bin/voice-control-install"
-ln -s /usr/share/voice-control/bin/voice-control "$pkg/usr/bin/voice-control"
+      "$root/docs" "$root/install.sh" "$root/VERSION" "$pkg/usr/share/deskhand/"
+install -m644 "$root/desktop/deskhand.desktop" "$pkg/usr/share/applications/deskhand.desktop"
+install -m644 "$root/README.md" "$pkg/usr/share/doc/deskhand/README.md"
+install -m644 "$root/LICENSE" "$pkg/usr/share/doc/deskhand/copyright"
+ln -s /usr/share/deskhand/install.sh "$pkg/usr/bin/deskhand-install"
+ln -s /usr/share/deskhand/bin/deskhand "$pkg/usr/bin/deskhand"
 size=$(du -sk --exclude=DEBIAN "$pkg" | cut -f1)
 sed -e "s/@VERSION@/$version/" -e "s/@SIZE@/$size/" packaging/debian-control > "$pkg/DEBIAN/control"
 (cd "$pkg" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
@@ -83,21 +83,21 @@ grep -q "^sha256sums=('$sum')\$" dist/PKGBUILD || die "PKGBUILD checksum not set
 bash -n "$root/install.sh" && bash -n "$root/bin/vc-agent-inbox" && sh -n "$root/bin/vc-launch"
 for f in "$root"/vc/*.py "$root/panel/panel.py" "$root/shim/ydotool" "$root"/bin/vc-agent-guard "$root"/bin/vc-agent-view \
          "$root"/bin/vc-cursor "$root"/bin/vc-desk "$root"/bin/vc-desk-view "$root"/bin/vc-desk-vnc "$root"/bin/vc-screen \
-         "$root"/bin/vc-blank "$root"/bin/voice-control; do
+         "$root"/bin/vc-blank "$root"/bin/deskhand; do
   python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f" || die "$f does not parse"
 done
-python3 -I "$root/bin/voice-control" --help > /dev/null || die "voice-control --help failed"
+python3 -I "$root/bin/deskhand" --help > /dev/null || die "deskhand --help failed"
 python3 -I -c 'import json, sys; json.load(open(sys.argv[1]))' "$root/examples/settings.example.json" \
   || die "settings.example.json is not valid JSON"
-if command -v desktop-file-validate > /dev/null; then desktop-file-validate "$root/desktop/voice-control.desktop"; fi
+if command -v desktop-file-validate > /dev/null; then desktop-file-validate "$root/desktop/deskhand.desktop"; fi
 # the .deb: ar members in the right order, control fields filled in, the app and both commands inside
 [[ $(ar t "dist/$deb" | tr '\n' ' ') == "debian-binary control.tar.gz data.tar.gz " ]] || die ".deb members wrong"
 mkdir "$tmp/chk"
 (cd "$tmp/chk" && ar x "$OLDPWD/dist/$deb" && tar -xzf control.tar.gz ./control && tar -tvzf data.tar.gz > list)
 grep -q "^Version: $version\$" "$tmp/chk/control" || die ".deb Version not set"
 grep -q "^Installed-Size: [0-9]" "$tmp/chk/control" || die ".deb Installed-Size not set"
-grep -q ' ./usr/bin/voice-control -> /usr/share/voice-control/bin/voice-control$' "$tmp/chk/list" || die ".deb has no /usr/bin/voice-control"
-grep -Eq '^-rwxr-xr-x (root/root|0/0) .* \./usr/share/voice-control/install\.sh$' "$tmp/chk/list" \
+grep -q ' ./usr/bin/deskhand -> /usr/share/deskhand/bin/deskhand$' "$tmp/chk/list" || die ".deb has no /usr/bin/deskhand"
+grep -Eq '^-rwxr-xr-x (root/root|0/0) .* \./usr/share/deskhand/install\.sh$' "$tmp/chk/list" \
   || die ".deb install.sh not root-owned/executable"
 if grep -Ev '^[^ ]+ (root/root|0/0) ' "$tmp/chk/list"; then die ".deb has files not owned by root"; fi
 if command -v dpkg-deb > /dev/null; then dpkg-deb --info "dist/$deb" > /dev/null && dpkg-deb --contents "dist/$deb" > /dev/null; fi

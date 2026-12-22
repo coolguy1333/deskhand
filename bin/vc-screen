@@ -54,7 +54,7 @@ def load_target():
 
 NAMES = config.screen_names()          # {output: left | main | touch} from the settings (or detected)
 LONG_SIDE = 1600                       # pictures are scaled so the long side is this many pixels
-RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 OUT = os.environ.get("VC_SCREEN_DIR") or os.path.join(RUN, "screen")
 
 
@@ -210,7 +210,7 @@ class Pointer:
                e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, self.W - 1, 0, 0, 0)), (e.ABS_Y, AbsInfo(0, 0, self.H - 1, 0, 0, 0))],
                e.EV_REL: [e.REL_WHEEL, e.REL_HWHEEL]}
         try:
-            self.ui = UInput(cap, name="voice-control pointer", vendor=0x1209, product=0x5643)
+            self.ui = UInput(cap, name="deskhand pointer", vendor=0x1209, product=0x5643)
         except OSError as err:
             die(f"cannot create the virtual pointer ({err})")
         time.sleep(float(os.environ.get("VC_DEV_WAIT", "0.3")))   # KWin needs a moment to notice the new device

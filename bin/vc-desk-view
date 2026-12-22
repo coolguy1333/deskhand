@@ -33,7 +33,7 @@ VIEW_TITLE = f"Agent desk {DESK}"
 MAX_FPS = 60                # damage-driven: nothing is fetched while the desk is still
 CHECK_EVERY = 3.0           # full-picture safety check (damage should catch everything; this catches the rest)
 HERE = os.path.dirname(os.path.abspath(__file__))
-RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 USED = os.path.join(RUN, "desk-used" + ("" if DESK == 1 else f"-{DESK}"))     # the daemon's idle shutdown reads it
 
 _desk = None

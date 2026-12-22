@@ -1,4 +1,4 @@
-Package: voice-control
+Package: deskhand
 Version: @VERSION@
 Section: utils
 Priority: optional
@@ -8,10 +8,10 @@ Maintainer: coolguy1333 <coolguy1333@users.noreply.github.com>
 Depends: python3 (>= 3.11), python3-pyside6.qtwidgets, python3-pyside6.qtnetwork, python3-pyside6.qtgui, python3-xlib, python3-evdev, python3-pil, pulseaudio-utils, systemd, curl
 Recommends: python3-pyside6.qtquick, python3-numpy, ydotool, kscreen, qdbus-qt6, xwayland, firefox-esr | firefox, alacritty, konsole, wl-clipboard, libnotify-bin, layer-shell-qt
 Suggests: kde-spectacle, ollama
-Homepage: https://github.com/coolguy1333/voice-control
+Homepage: https://github.com/coolguy1333/deskhand
 Description: talk to your KDE desktop: a spoken assistant on a held key
  Hold a key and say what you want: change volume and music, move windows, set
  timers, ask questions, or hand a job to a Claude Code agent that works on its
  own hidden desktop. Needs hotscribe (speech to text) and the Claude Code CLI.
- After installing, run voice-control-install as your user, then
- voice-control start.
+ After installing, run deskhand-install as your user, then
+ deskhand start.

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Stand-in for ydotool that hotscribe types through (HOTSCRIBE_TYPE_CMD points here).
 
-Every piece of dictated text is shown to the voice-control daemon first. It answers "type" (normal
+Every piece of dictated text is shown to the deskhand daemon first. It answers "type" (normal
 dictation: handed to the real ydotool unchanged) or "swallow" (it is part of a spoken command).
 If the daemon is not running or slow, the text is typed as usual, so dictation can never break.
 """
@@ -14,7 +14,7 @@ REAL = "/usr/bin/ydotool"
 args = sys.argv[1:]
 if len(args) >= 2 and args[0] == "type":
     text = args[-1]
-    sock = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control", "daemon.sock")
+    sock = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand", "daemon.sock")
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(0.4)

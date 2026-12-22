@@ -1,8 +1,9 @@
-# How voice-control works
+# How Deskhand works
 
-This is a tour of the inside of voice-control for contributors: how a spoken request travels through the
+This is a tour of the inside of Deskhand for contributors: how a spoken request travels through the
 pieces, where each feature lives in the code, and how to test changes. The code is the source of truth; file
-names below are relative to the repository root.
+names below are relative to the repository root. The Python package is `vc` and the helper scripts are `bin/vc-*`: short
+internal names from the project's first name (voice-control); the command you run is `deskhand`.
 
 ## Talking to it
 
@@ -55,9 +56,9 @@ Titles are 2-4 words (`agents.short_title`; Claude names them via `name_agent`).
 **Rules.** Every agent gets the `RULES` prompt in `vc/agents.py`: ask before anything destructive (with
 `NEEDS_PERMISSION:` / `REASON:` lines), use its own desk for the web, start apps through `bin/vc-launch`, write
 `UPDATE:` lines for progress and end with a `SPOKEN:` summary. Your own extra rules go in
-`~/.config/voice-control/agent-rules.md` (see `examples/agent-rules.example.md`); each non-comment line becomes
+`~/.config/deskhand/agent-rules.md` (see `examples/agent-rules.example.md`); each non-comment line becomes
 one more HARD RULE. How-to notes that agents read before a job and write after one live in
-`~/.local/share/voice-control/howto`.
+`~/.local/share/deskhand/howto`.
 
 **Progress.** While an agent works it says how it is going every `agent_updates` minutes (default 3, 0 = off):
 its own latest `UPDATE:` line, else a short summary of its recent steps. Only after it has run that long, only
@@ -73,8 +74,8 @@ same session back up. If a relayed message is clearly for another job, the agent
 Requests to change the assistant itself always start an agent. Garbled speech ("OSOSOS…") is ignored.
 
 **Restarts.** Each agent runs in its own systemd scope (`systemd-run --user --scope`) and writes its events to
-`<work>/stream-N.jsonl`, which the daemon follows. Agents are kept in `~/.local/state/voice-control/agents.json`
-(pid + stream), so restarting voice-control does not stop them: the new daemon follows them again. A run that was
+`<work>/stream-N.jsonl`, which the daemon follows. Agents are kept in `~/.local/state/deskhand/agents.json`
+(pid + stream), so restarting deskhand does not stop them: the new daemon follows them again. A run that was
 cut off carries on with a summary of where it was (`Agent.handover()`). Stop = kill the agent's process group.
 
 ### Agent desks
@@ -85,7 +86,7 @@ keyboard and Firefox, so it never collides with what you are doing.
 - Setting `agent_desks` (default 4; panel Settings → Thinking, chips 4/6/8/12; hard cap `config.MAX_DESKS` = 12).
   Desk N is display `:76+N` (`:77`–`:88`), units `vc-desk[-N]`, `vc-desk-firefox[-N]`. `Manager.desk_for` sets
   `VC_DESK` per run; if all are taken, the least recently used one is shared.
-- Desk 1 uses the main desk Firefox profile (`~/.local/share/voice-control/desk/firefox`); desks 2+ start from a
+- Desk 1 uses the main desk Firefox profile (`~/.local/share/deskhand/desk/firefox`); desks 2+ start from a
   copy of it (no caches), and their cookies go back into the main profile when they close (`pending-cookies/`,
   merged when desk 1's browser is not running). The desk Firefox never restores old tabs, and `vc-desk open URL`
   reuses the current tab (`--new-tab` only when needed).
@@ -99,7 +100,7 @@ keyboard and Firefox, so it never collides with what you are doing.
   the desk), 15 min while the agent is stalled because Claude is out, and always while you are viewing it.
 - `vc-desk show` opens `bin/vc-desk-view` (unit `vc-desk-view[-N]`, window "Agent desk N") as a normal, resizable
   window; the desk is scaled to fit with black bars. It opens where you last left it
-  (`~/.local/state/voice-control/desk-view.json`, ignored if that spot is no longer on a screen), else the top
+  (`~/.local/state/deskhand/desk-view.json`, ignored if that spot is no longer on a screen), else the top
   half of your left monitor. A grabber thread with its own X connection uses the DAMAGE extension and fetches only
   changed rectangles (up to 60 fps, plus a full check every 3 s). Gotcha: python-xlib copies extension event
   classes, so `isinstance(e, damage.DamageNotify)` is always False; compare the class name.
@@ -132,7 +133,7 @@ desk, your screens), worked out from its commands; SSH aliases get display names
   `agent_set`, from the agent's next run), /todos, /context, /cost, /usage, /image, /desk [hide], /export, /copy,
   /stop (twice within 10 s), /clear, /exit, /config. Your skills in `~/.claude/skills` are listed too and sent to
   the agent as "run my /x skill". `!command` runs in bash in the agent's folder (2 min limit, the agent is not
-  told); `@` opens a file picker. Window settings live in `~/.config/voice-control/agent-view.json`.
+  told); `@` opens a file picker. Window settings live in `~/.config/deskhand/agent-view.json`.
 
 ### Permissions and the guard
 
@@ -170,7 +171,7 @@ desk, your screens), worked out from its commands; SSH aliases get display names
   leaves the GPU `unload_seconds` (30) after the last request; a talk-key press preloads it while Claude is out.
 - `vc/llm.py`: a Claude error or answer like "You've hit your 5-hour limit · resets 12am" marks Claude out until
   that time (`cloud.json`, survives restarts); offline errors mark it out for 3 min. While out, Claude is not
-  tried at all. `touch ~/.local/state/voice-control/force-local` acts as if Claude is out (remove to undo).
+  tried at all. `touch ~/.local/state/deskhand/force-local` acts as if Claude is out (remove to undo).
 - Planner: local model with thinking off (`local_think`; on costs ~30 s) and a JSON schema that allows only real
   tool names (~1 s). `local_rails()` in `vc/daemon.py`: questions never run actions, its own replies to real
   questions become `ask`, `ask` keeps your exact words, and agent_stop/close_app/power/blank/lock ask first.
@@ -222,24 +223,24 @@ still be open in a terminal.
 
 ## Where files live
 
-- App: `~/.local/share/voice-control/app` (or `/usr/share/voice-control` from a package; `install.sh --in-place`
-  runs from a clone). `install.sh` writes the user unit `~/.config/systemd/user/voice-control.service`, the
-  `~/.local/bin/voice-control` link, the login autostart entry and the menu entry.
-- Settings, custom commands, agent rules: `~/.config/voice-control/` (`settings.json`; see
+- App: `~/.local/share/deskhand/app` (or `/usr/share/deskhand` from a package; `install.sh --in-place`
+  runs from a clone). `install.sh` writes the user unit `~/.config/systemd/user/deskhand.service`, the
+  `~/.local/bin/deskhand` link, the login autostart entry and the menu entry.
+- Settings, custom commands, agent rules: `~/.config/deskhand/` (`settings.json`; see
   `examples/settings.example.json`).
-- State: `~/.local/state/voice-control/`: `history.jsonl`, `memory.json`, `agents.json`, `timers.json`,
+- State: `~/.local/state/deskhand/`: `history.jsonl`, `memory.json`, `agents.json`, `timers.json`,
   `cloud.json`, `logs/daemon.log`, `logs/agents.log` (every step every agent took), and `agents/<time-id>/`
   (agent scratch folders, removed after 30 days).
-- Data: `~/.local/share/voice-control/`: `tts/` (the voice venv and Kokoro model, `install.sh --tts`),
+- Data: `~/.local/share/deskhand/`: `tts/` (the voice venv and Kokoro model, `install.sh --tts`),
   `ollama/` (local model store), `howto/`, `desk/` (desk Firefox profiles).
-- Runtime: `$XDG_RUNTIME_DIR/voice-control/` (screenshots, desk state).
+- Runtime: `$XDG_RUNTIME_DIR/deskhand/` (screenshots, desk state).
 
 ## Testing and dev commands
 
-    voice-control do "set chat to 60"                  # run a request without speaking
+    deskhand do "set chat to 60"                  # run a request without speaking
     tests/say.py "turn chat up" "what did I just ask"  # same, and prints what it decided and why
-    voice-control watch                                # live events
-    systemctl --user restart voice-control             # after editing code (agents keep running)
+    deskhand watch                                # live events
+    systemctl --user restart deskhand             # after editing code (agents keep running)
     python3 -m unittest discover -s tests              # unit tests (no daemon needed, silent)
     python3 tests/plan_eval.py                         # dry run: what the brain picks for every test phrase
     tests/e2e.sh clip.wav [tap]                        # through the real hotscribe service with recorded speech

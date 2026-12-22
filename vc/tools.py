@@ -1,4 +1,4 @@
-"""Everything voice-control can do directly (no AI): one function per tool.
+"""Everything deskhand can do directly (no AI): one function per tool.
 
 Each tool takes (app, **args) and returns a dict:
   say     short sentence to speak            detail  longer text for the panel (optional)
@@ -35,7 +35,7 @@ def run(cmd, timeout=8, **kw):
 
 
 def launch(cmd, wait=None):
-    """Start a program outside the daemon's own unit, so restarting voice-control never closes it.
+    """Start a program outside the daemon's own unit, so restarting deskhand never closes it.
 
     Output goes nowhere: a launched app that kept our pipe open used to look like a hang.
     wait=seconds returns the launcher's exit code (for short-lived launchers such as gtk-launch)."""
@@ -657,7 +657,7 @@ def blank_screens(app, state="on", **_):
     r = run(["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit[:-8]}",
              "-E", f"WAYLAND_DISPLAY={env['WAYLAND_DISPLAY']}", "-E", "QT_QPA_PLATFORM=wayland",
              "-E", f"XDG_RUNTIME_DIR={env['XDG_RUNTIME_DIR']}", "-E", f"DBUS_SESSION_BUS_ADDRESS={bus}",
-             "systemd-inhibit", "--what=idle:sleep", "--who=voice-control", "--why=Screens blanked by voice",
+             "systemd-inhibit", "--what=idle:sleep", "--who=deskhand", "--why=Screens blanked by voice",
              "kde-inhibit", "--power", "--screenSaver", "python3", blank_py])
     return fail("The screens didn't blank", r.stderr.strip()[-200:]) if r.returncode else \
         ok("Screens off. Say unblank, or press Enter, to bring them back.")
@@ -804,12 +804,12 @@ def close_app(app, name="", **_):
     if not n or re.search(r"\b(this|current|active|focused|that window|looking at|in front|window)\b", n) and \
             len(n.split()) <= 5 and not best(n, list(APP_ALIASES), 0.8):
         r = kwin_script('const w = workspace.activeWindow; if (w && w.normalWindow) { out(w.resourceClass + "|" + '
-                        'w.caption); if (!/voice-control|audio_mixer|plasmashell/.test(w.resourceClass)) '
+                        'w.caption); if (!/deskhand|audio_mixer|plasmashell/.test(w.resourceClass)) '
                         'w.closeWindow(); }')
         if not r:
             return fail("No window has focus")
         cls, cap = (r[-1].split("|", 1) + [""])[:2]
-        if re.search(r"voice-control|audio_mixer|plasmashell", cls):
+        if re.search(r"deskhand|audio_mixer|plasmashell", cls):
             return fail("I'll leave that one open")
         return ok(f"Closed {cap[:40] or cls}")
     lines = kwin_script('for (const w of workspace.windowList()) { if (w.normalWindow) '
@@ -817,7 +817,7 @@ def close_app(app, name="", **_):
     target = pick_window(app, name, [l.split("|", 1) for l in lines if "|" in l])
     if not target:
         return fail(f"{name} doesn't have a window open")
-    if "voice-control" in target or "audio_mixer" in target:
+    if "deskhand" in target or "audio_mixer" in target:
         return fail("I'll leave that one open")
     kwin_script('for (const w of workspace.windowList()) { if (w.resourceClass == %s && w.normalWindow) '
                 'w.closeWindow(); }' % json.dumps(target))

@@ -1,4 +1,4 @@
-"""voice-control daemon: decides whether a talk-key press is dictation or a command, then runs commands.
+"""deskhand daemon: decides whether a talk-key press is dictation or a command, then runs commands.
 
 Talks to: the ydotool shim (every piece of dictated text passes through here), the panel, and the CLI,
 all over one unix socket with JSON lines.
@@ -296,7 +296,7 @@ class App:
                 await asyncio.sleep(0.15)
             try:
                 self.play_proc = await asyncio.create_subprocess_exec(
-                    "paplay", "--client-name=voice-control", "--property=media.role=notification", path,
+                    "paplay", "--client-name=deskhand", "--property=media.role=notification", path,
                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
                 await self.play_proc.wait()
             except OSError as e:
@@ -597,7 +597,7 @@ class App:
                 if late:
                     msg += " (this was due while I was off)"
                 self.say(msg)
-                subprocess.Popen(["notify-send", "-a", "Voice Control", "-i", "alarm-symbolic", msg],
+                subprocess.Popen(["notify-send", "-a", "Deskhand", "-i", "alarm-symbolic", msg],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self.record("(timer)", "timer_done", {}, ok(msg), "timer")
             except Exception as e:  # noqa: BLE001  a damaged timer is dropped, not retried every second
@@ -1034,8 +1034,8 @@ class App:
     ABOUT_ME = re.compile(r"voice.?control|\b(the|this|my) (voice )?assistant\b|\bthe panel\b|\bagent (desk|screen)\b|"
                           r"\b(make|have) (sure )?(all )?(the )?agents\b|\bagents (always|never|should)\b|"
                           r"\btabs?\b.{0,40}\bagents?\b|\bagents?\b.{0,40}\b(tabs?|windows?)\b", re.I)
-    CHANGE_ME = ("\n\nThis is a change to voice-control, the voice assistant in " + config.ROOT + " (read its "
-                 "README first). Make the change, test it, and ask before restarting voice-control.")
+    CHANGE_ME = ("\n\nThis is a change to deskhand, the voice assistant in " + config.ROOT + " (read its "
+                 "README first). Make the change, test it, and ask before restarting deskhand.")
 
     INSTANT = ("volume", "mute", "media", "brightness", "timer", "time", "date")
 
@@ -1222,7 +1222,7 @@ class App:
             # agents close their windows" must not go to an unrelated backups agent and get lost)
             if st["tool"] == "agent_tell" and self.ABOUT_ME.search(text + " " + plan.get("think", "")):
                 to = self.pick_agent((st.get("args") or {}).get("which", ""), text)
-                if not to or "voice-control" not in (to.task + " " + to.title).lower():
+                if not to or "deskhand" not in (to.task + " " + to.title).lower():
                     st["tool"], st["args"] = "agent", {"task": text + self.CHANGE_ME}
         steps = [x for x in (self.plan_step(s, text, hint, len(plan["steps"]) == 1) for s in plan["steps"]) if x]
         if hint and hint[0] in ("remember", "forget", "memories", "note", "timer", "alarm", "timer_cancel", "power",

@@ -10,7 +10,7 @@ import select
 import sys
 import wave
 
-DIR = os.path.expanduser("~/.local/share/voice-control/tts")
+DIR = os.path.expanduser("~/.local/share/deskhand/tts")
 IDLE = 900
 _kokoro = None
 _piper = {}

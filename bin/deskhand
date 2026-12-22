@@ -1,12 +1,12 @@
 #!/usr/bin/python3
-"""voice-control: talk to the daemon from a terminal.
+"""deskhand: talk to the daemon from a terminal.
 
-  voice-control start            start the daemon (systemd user service) and the panel
-  voice-control stop             stop both
-  voice-control do <sentence>    run a command as if it had been spoken ("do set chat to 60")
-  voice-control state            print the daemon state as JSON
-  voice-control watch            print events as they happen
-  voice-control panel            open the panel window
+  deskhand start            start the daemon (systemd user service) and the panel
+  deskhand stop             stop both
+  deskhand do <sentence>    run a command as if it had been spoken ("do set chat to 60")
+  deskhand state            print the daemon state as JSON
+  deskhand watch            print events as they happen
+  deskhand panel            open the panel window
 """
 import json
 import os
@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control", "daemon.sock")
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand", "daemon.sock")
 
 
 def send(msg, stream=False):
@@ -23,7 +23,7 @@ def send(msg, stream=False):
     try:
         s.connect(SOCK)
     except OSError as e:
-        sys.exit(f"the voice-control daemon is not running ({e}); try: voice-control start")
+        sys.exit(f"the deskhand daemon is not running ({e}); try: deskhand start")
     s.sendall(json.dumps(msg).encode() + b"\n")
     f = s.makefile()
     if not stream:
@@ -36,11 +36,11 @@ def main():
     a = sys.argv[1:]
     c = a[0] if a else "help"
     if c == "start":
-        subprocess.run(["systemctl", "--user", "start", "voice-control.service"])
+        subprocess.run(["systemctl", "--user", "start", "deskhand.service"])
         if "--no-panel" not in a:
             os.execv(sys.executable, [sys.executable, os.path.join(ROOT, "panel", "panel.py")])
     elif c == "stop":
-        subprocess.run(["systemctl", "--user", "stop", "voice-control.service"])
+        subprocess.run(["systemctl", "--user", "stop", "deskhand.service"])
         subprocess.run(["pkill", "-f", os.path.join(ROOT, "panel", "panel.py")])
     elif c == "panel":
         os.execv(sys.executable, [sys.executable, os.path.join(ROOT, "panel", "panel.py")] + a[1:])

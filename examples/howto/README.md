@@ -1,6 +1,6 @@
 # How-to notes for agents
 
-voice-control agents list this folder before they start a job and read any note that fits. When they
+deskhand agents list this folder before they start a job and read any note that fits. When they
 finish a multi-step job of a kind that has no note yet (or found a better way), they write or update a
 short note here: the steps that worked, names, and pitfalls. Never secrets.
 

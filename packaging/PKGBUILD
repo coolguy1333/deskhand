@@ -1,14 +1,14 @@
-# Arch package for voice-control, built from the GitHub release tarball.
+# Arch package for deskhand, built from the GitHub release tarball.
 # Each release has a ready PKGBUILD attached with the tarball's checksum filled in;
 # use that one. This copy is the template the release workflow fills in.
-# After installing, run `voice-control-install` as your user (it writes the systemd user unit,
-# the autostart entry and example settings, and hooks into hotscribe), then `voice-control start`.
-pkgname=voice-control
+# After installing, run `deskhand-install` as your user (it writes the systemd user unit,
+# the autostart entry and example settings, and hooks into hotscribe), then `deskhand start`.
+pkgname=deskhand
 pkgver=1.0.0 # x-release-please-version
 pkgrel=1
 pkgdesc='Talk to your KDE desktop: a spoken assistant on a held key, with Claude agents that do real work'
 arch=('any')
-url='https://github.com/coolguy1333/voice-control'
+url='https://github.com/coolguy1333/deskhand'
 license=('LicenseRef-PolyForm-Noncommercial-1.0.0')
 depends=('bash' 'python' 'systemd' 'pyside6' 'python-xlib' 'python-evdev' 'python-pillow' 'libpulse'
          'kscreen' 'qt6-tools' 'ydotool' 'curl')
@@ -25,16 +25,16 @@ optdepends=('hotscribe: speech to text on the held key (needed for voice input; 
             'spectacle: screenshots'
             'spotifast-bin: music commands'
             'ollama: offline fallback model')
-source=("voice-control-v$pkgver-linux.tar.gz::$url/releases/download/v$pkgver/voice-control-v$pkgver-linux.tar.gz")
+source=("deskhand-v$pkgver-linux.tar.gz::$url/releases/download/v$pkgver/deskhand-v$pkgver-linux.tar.gz")
 sha256sums=('SKIP')
 
 package() {
-  cd "voice-control-v$pkgver"
-  install -d "$pkgdir/usr/share/voice-control" "$pkgdir/usr/bin"
-  cp -r bin vc panel shim systemd desktop examples docs install.sh VERSION "$pkgdir/usr/share/voice-control/"
-  install -Dm644 desktop/voice-control.desktop "$pkgdir/usr/share/applications/voice-control.desktop"
-  install -Dm644 README.md "$pkgdir/usr/share/doc/voice-control/README.md"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/voice-control/LICENSE"
-  ln -s /usr/share/voice-control/install.sh "$pkgdir/usr/bin/voice-control-install"
-  ln -s /usr/share/voice-control/bin/voice-control "$pkgdir/usr/bin/voice-control"
+  cd "deskhand-v$pkgver"
+  install -d "$pkgdir/usr/share/deskhand" "$pkgdir/usr/bin"
+  cp -r bin vc panel shim systemd desktop examples docs install.sh VERSION "$pkgdir/usr/share/deskhand/"
+  install -Dm644 desktop/deskhand.desktop "$pkgdir/usr/share/applications/deskhand.desktop"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/deskhand/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/deskhand/LICENSE"
+  ln -s /usr/share/deskhand/install.sh "$pkgdir/usr/bin/deskhand-install"
+  ln -s /usr/share/deskhand/bin/deskhand "$pkgdir/usr/bin/deskhand"
 }

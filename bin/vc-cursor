@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """vc-cursor: the assistant's own orange pointer, drawn over everything, only while it is working.
 
-Started by vc-screen when needed. It listens on $XDG_RUNTIME_DIR/voice-control/cursor.sock for JSON lines:
+Started by vc-screen when needed. It listens on $XDG_RUNTIME_DIR/deskhand/cursor.sock for JSON lines:
   {"output": "DP-1", "x": 100, "y": 200}            glide there (desktop units inside that screen)
   {"output": "DP-1", "x": 100, "y": 200, "click": 1} same, then a click ripple
   "label": "Clicking"                               optional small tag next to the pointer
@@ -21,7 +21,7 @@ from PySide6.QtCore import QByteArray, QSocketNotifier, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 
-RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 SOCK = os.path.join(RUN, "cursor.sock")
 FADE_AFTER = 4.0          # seconds without a message before the pointer fades
 QUIT_AFTER = 60.0
@@ -69,7 +69,7 @@ Window {
     LS.Window.anchors: LS.Window.AnchorTop | LS.Window.AnchorBottom | LS.Window.AnchorLeft | LS.Window.AnchorRight
     LS.Window.keyboardInteractivity: LS.Window.KeyboardInteractivityNone
     LS.Window.exclusionZone: -1
-    LS.Window.scope: "voice-control-cursor"
+    LS.Window.scope: "deskhand-cursor"
 
     property real cx: 0
     property real cy: 0
@@ -160,7 +160,7 @@ def main():
     srv.setblocking(False)
 
     app = QGuiApplication(sys.argv)
-    app.setDesktopFileName("voice-control-cursor")
+    app.setDesktopFileName("deskhand-cursor")
     engine = QQmlEngine()
     comp = QQmlComponent(engine)
     comp.setData(QByteArray(QML), QUrl())

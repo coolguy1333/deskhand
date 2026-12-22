@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""PreToolUse hook for voice-control agents: without user-screen-ok in the agent folder, block Bash commands
+"""PreToolUse hook for deskhand agents: without user-screen-ok in the agent folder, block Bash commands
 that would drive the user's real mouse/keyboard directly (ydotool, xdotool, wtype, dotool, uinput, kdotool, qdbus key
 injection, or vc-screen click/type/key/drag/scroll/move/do). Looking (vc-screen shot/windows/screens/pos) is fine.
 
