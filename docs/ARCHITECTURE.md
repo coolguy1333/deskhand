@@ -60,10 +60,11 @@ Titles are 2-4 words (`agents.short_title`; Claude names them via `name_agent`).
 one more HARD RULE. How-to notes that agents read before a job and write after one live in
 `~/.local/share/deskhand/howto`.
 
-**Progress.** While an agent works it says how it is going every `agent_updates` minutes (default 3, 0 = off):
-its own latest `UPDATE:` line, else a short summary of its recent steps. Only after it has run that long, only
-when something is new, and never while you are talking to the assistant, a question is open, or the screens are
-blanked or locked. The latest one shows under the agent in the panel.
+**Progress.** Each `UPDATE:` line an agent writes (the green 🔊 line in Watch live) is spoken as soon as it
+appears (`agent_updates`: on by default, 0 = off). Nothing on a timer and no model-made summaries: only what the
+agent itself said. An update that arrives while you are talking to the assistant or a question is open waits
+until that is over; while the screens are blanked or locked it is dropped, so there is no backlog when you come
+back. The latest one shows under the agent in the panel.
 
 **Talking to a running agent.** "Carry on", "you never sent it", "it's all in the plan" go to the agent you mean
 (the brain sees running and recently finished ones), never to a new one. A working agent gets your words after

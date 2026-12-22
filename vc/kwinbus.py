@@ -84,7 +84,7 @@ def script(js, timeout=3.0):
 
 
 def grab(output, timeout=3.0):
-    """-> QImage (logical size, no pointer drawn) of the screen called output (e.g. 'DP-5')."""
+    """-> QImage (logical size, no pointer drawn) of the screen called output (e.g. 'DP-1')."""
     import dbus
     from PySide6.QtGui import QImage
     b = bus()

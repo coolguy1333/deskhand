@@ -71,7 +71,6 @@ class App:
         self._hist_id = 0
         self.how = None
         self._progress_busy = False       # a progress update is being worked out
-        self._last_progress = 0.0         # when the last one was spoken
         self._load_history()
 
     # ------------------------------------------------------------------ events / state
@@ -432,68 +431,34 @@ class App:
                     or (self.last and time.time() - self.last[2] < 25))
 
     def progress_check(self):
-        """While an agent is really working, say how it is going every few minutes (Settings → agent_updates).
+        """Speak an agent's own UPDATE line (the green 🔊 one) as soon as it writes it (Settings → agent_updates on/off).
 
-        Only for agents that have been running at least that long and did something new since the last update.
-        The agent's own UPDATE line is used when it wrote one; otherwise the local model sums up its recent steps.
-        Never while the user is talking to it, while a question is open, or when they are away."""
-        if self._progress_busy:
+        Nothing on a timer and no made-up summaries: only what the agent itself said. An update that arrives while
+        the user is talking or a question is open waits until that is over; when they are away (screens blanked /
+        locked) it is dropped, so there is no backlog when they come back."""
+        if self._progress_busy or not self.cfg.get("agent_updates", 3):
             return
-        try:
-            gap = 60 * float(self.cfg.get("agent_updates", 3) or 0)
-        except (TypeError, ValueError):
-            gap = 0
-        if gap <= 0 or self._busy_talking():
-            return
-        now = time.time()
-        if now - self._last_progress < 60:       # several agents: still at most one update a minute
-            return
-        due = [a for a in self.agents.agents if a.status == "running" and a.steps_new > 0
-               and now - a.started >= gap and now - a.last_update >= gap]
-        if not due:
+        due = [a for a in self.agents.agents if a.status == "running" and a.note]
+        if not due or self._busy_talking():
             return
         self._progress_busy = True
         try:
-            if self._user_away():
-                return
-            a = min(due, key=lambda x: x.last_update)
-            note, steps = a.take_update()
-            text = note or self.summarise_progress(a, steps)
-            if not text or a.status != "running" or self._busy_talking():
-                return
-            text = text.strip().rstrip("?") or text
-            if len([x for x in self.agents.agents if x.status in ("running", "waiting")]) > 1:
-                text = f"{a.title}: {text}"
-            a.spoke(text)
-            self._last_progress = time.time()
-            log(f"progress update [{a.id}]: {text}")
-            self.say(text)
+            away = self._user_away()
+            several = len([x for x in self.agents.agents if x.status in ("running", "waiting")]) > 1
+            for a in sorted(due, key=lambda x: x.last_update):
+                note, _ = a.take_update()
+                if not note or away:
+                    continue
+                text = note.strip().rstrip("?") or note
+                if several:
+                    text = f"{a.title}: {text}"
+                a.spoke(text)
+                log(f"progress update [{a.id}]: {text}")
+                self.say(text)
         except Exception as e:  # noqa: BLE001  an update is never worth crashing over
             log(f"progress update failed: {e}")
         finally:
             self._progress_busy = False
-
-    def summarise_progress(self, a, steps):
-        """One spoken sentence about what an agent has been doing, from its recent steps (local model)."""
-        mins = int((time.time() - a.started) // 60)
-        if steps:
-            said = a.updates[-1][1] if a.updates else ""
-            prompt = (f"A computer agent is doing this job for the user: {a.task[:400]}\n"
-                      f"It has been working {mins} minutes."
-                      + (f" Last time you told them: \"{said}\"" if said else "") +
-                      "\nIts most recent steps (tool calls start with ▸):\n" + "\n".join(steps[-15:]) +
-                      "\n\nWrite ONE short plain sentence (under 20 words) for text-to-speech telling them how it is "
-                      "going: what it has got done or is working on now. Say it as the assistant, e.g. \"It has the "
-                      "file and is uploading it now.\" No file paths, commands, markdown or filler, and don't repeat "
-                      "what you told them last time. Reply with the sentence only.")
-            try:
-                out = llm.quick(self.cfg, prompt, timeout=40).strip("\"' ")
-                out = re.sub(r"^(update|sure|okay)[:,]\s*", "", out, flags=re.I)
-                if 3 <= len(out.split()) <= 35 and "/" not in out:
-                    return out
-            except Exception as e:  # noqa: BLE001
-                log(f"progress summary failed: {e}")
-        return f"Still working on it, {mins} minutes in."
 
     def _run_checkin(self, t):
         """A repeating check-in is due: schedule the next one, then start a short agent that looks and speaks."""
@@ -583,7 +548,7 @@ class App:
             if now_ok and not cloud_was_ok[0]:
                 threading.Thread(target=self.cloud_back, daemon=True).start()
             cloud_was_ok[0] = now_ok
-        if n % 15 == 0 and not self._progress_busy and any(x.status == "running" for x in self.agents.agents):
+        if n % 2 == 0 and not self._progress_busy and any(x.status == "running" and x.note for x in self.agents.agents):
             threading.Thread(target=self.progress_check, daemon=True).start()
         due = [t for t in self.timers if (t.get("due") or 0) <= time.time()]
         for t in due:
