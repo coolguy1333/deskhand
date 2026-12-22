@@ -6,7 +6,7 @@ Architecture: all
 Installed-Size: @SIZE@
 Maintainer: coolguy1333 <coolguy1333@users.noreply.github.com>
 Depends: python3 (>= 3.11), python3-pyside6.qtwidgets, python3-pyside6.qtnetwork, python3-pyside6.qtgui, python3-xlib, python3-evdev, python3-pil, pulseaudio-utils, systemd, curl
-Recommends: python3-pyside6.qtquick, python3-numpy, ydotool, kscreen, qdbus-qt6, xwayland, firefox-esr | firefox, alacritty, konsole, wl-clipboard, libnotify-bin, layer-shell-qt
+Recommends: python3-pyside6.qtquick, python3-numpy, python3-dbus, python3-gi, ydotool, kscreen, qdbus-qt6, xwayland, firefox-esr | firefox, alacritty, konsole, wl-clipboard, libnotify-bin, layer-shell-qt
 Suggests: kde-spectacle, ollama
 Homepage: https://github.com/coolguy1333/deskhand
 Description: talk to your KDE desktop: a spoken assistant on a held key

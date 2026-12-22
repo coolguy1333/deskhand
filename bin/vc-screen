@@ -21,6 +21,8 @@
 FAST USE: every action (click, drag, scroll, type, key, do) waits by itself until the screen has stopped changing
 and then saves and prints a fresh picture of the screen it acted on. So do NOT add `sleep` or a separate `shot`
 after an action: run the action, then Read the picture it printed. Add --no-shot to skip the picture.
+A "change on '<screen>':" line follows the picture: how much of the screen changed and whether it changed around the
+pointer. "NOTHING changed" means the click probably missed (or the app is slow): look before trying again.
 
 The assistant has its own orange pointer. click, drag and scroll show it, borrow the real pointer for a moment
 and put it straight back where it was. `move` leaves the real pointer there (for things that need hovering).
@@ -84,6 +86,11 @@ def screens():
 
 
 def kwin(js):
+    try:                                    # straight over D-Bus, ~1-10 ms
+        from vc import kwinbus
+        return kwinbus.script(js)
+    except Exception:  # noqa: BLE001  the old way: qdbus6 + journalctl (~80-150 ms)
+        pass
     os.makedirs(RUN, exist_ok=True)
     path = os.path.join(RUN, f"scr-{time.time_ns()}.js")
     name = "vcs" + str(time.time_ns())
@@ -196,15 +203,46 @@ def to_global(scr, name, x, y):
 
 
 class Pointer:
-    """A virtual absolute pointer + keyboard. KWin maps its range onto the whole desktop, so a position is exact."""
+    """A virtual absolute pointer + keyboard. KWin maps its range onto the whole desktop, so a position is exact.
+    the device lives in vc-pointer (vc/pointerd.py) between runs, so no 0.3 s wait for a new device each
+    time; if that cannot start, a device of our own as before."""
+
+    SOCK = os.path.join(RUN, "pointer.sock")
 
     def __init__(self, scr):
-        from evdev import AbsInfo, UInput, ecodes as e
+        from evdev import ecodes as e
         self.e = e
         self.X0 = min(s["x"] for s in scr.values())
         self.Y0 = min(s["y"] for s in scr.values())
         self.W = max(s["x"] + s["w"] for s in scr.values()) - self.X0
         self.H = max(s["y"] + s["h"] for s in scr.values()) - self.Y0
+        self.sock, self.ui = self._connect(), None
+        if self.sock is None:
+            self._own_device()
+
+    def _connect(self):
+        import socket
+        for attempt in range(40):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            try:
+                s.connect(self.SOCK)
+                s.settimeout(10)
+                return s
+            except OSError:
+                s.close()
+            if attempt == 0:
+                root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                r = subprocess.run(["systemd-run", "--user", "--collect", "--unit=vc-pointer",
+                                    "--description=Deskhand pointer", f"--working-directory={root}",
+                                    "/usr/bin/python3", "-m", "vc.pointerd"], capture_output=True, text=True)
+                if r.returncode and "already" not in r.stderr:
+                    return None
+            time.sleep(0.025)
+        return None
+
+    def _own_device(self):
+        from evdev import AbsInfo, UInput
+        e = self.e
         keys = [c for n, c in e.ecodes.items() if n.startswith("KEY_") and isinstance(c, int) and c < 249]
         cap = {e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE] + keys,
                e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, self.W - 1, 0, 0, 0)), (e.ABS_Y, AbsInfo(0, 0, self.H - 1, 0, 0, 0))],
@@ -215,33 +253,46 @@ class Pointer:
             die(f"cannot create the virtual pointer ({err})")
         time.sleep(float(os.environ.get("VC_DEV_WAIT", "0.3")))   # KWin needs a moment to notice the new device
 
+    def send(self, events):
+        """Write events (each [type, code, value]) followed by a SYN."""
+        events = list(events) + [[self.e.EV_SYN, 0, 0]]
+        if self.sock is not None:
+            try:
+                self.sock.send(json.dumps({"size": [self.W, self.H], "ev": events}).encode())
+                r = self.sock.recv(600)
+                if r == b"ok":
+                    return
+                die(f"the virtual pointer failed: {r.decode(errors='replace')}")
+            except OSError:
+                self.sock = None
+                self._own_device()
+        for t, c, v in events:
+            self.ui.write(t, c, v)
+
     def move(self, gx, gy, steps=1):
         e = self.e
-        self.ui.write(e.EV_ABS, e.ABS_X, int(gx - self.X0))
-        self.ui.write(e.EV_ABS, e.ABS_Y, int(gy - self.Y0))
-        self.ui.syn()
-        time.sleep(0.06)
+        self.send([[e.EV_ABS, e.ABS_X, int(gx - self.X0)], [e.EV_ABS, e.ABS_Y, int(gy - self.Y0)]])
+        time.sleep(0.03)
 
     def glide(self, x0, y0, x1, y1, n=12):
         for i in range(1, n + 1):
             self.move(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)
 
     def button(self, code, down):
-        self.ui.write(self.e.EV_KEY, code, 1 if down else 0)
-        self.ui.syn()
-        time.sleep(0.05)
+        self.send([[self.e.EV_KEY, code, 1 if down else 0]])
+        time.sleep(0.025)
 
     def click(self, code, times=1):
-        for _ in range(times):
+        for i in range(times):
+            if i:
+                time.sleep(0.04)
             self.button(code, True)
             self.button(code, False)
-            time.sleep(0.07)
 
     def wheel(self, clicks):
         for _ in range(abs(clicks)):
-            self.ui.write(self.e.EV_REL, self.e.REL_WHEEL, -1 if clicks > 0 else 1)
-            self.ui.syn()
-            time.sleep(0.03)
+            self.send([[self.e.EV_REL, self.e.REL_WHEEL, -1 if clicks > 0 else 1]])
+            time.sleep(0.02)
 
     def combo(self, text):
         e = self.e
@@ -263,8 +314,11 @@ class Pointer:
             self.button(c, False)
 
     def close(self):
-        time.sleep(0.15)
-        self.ui.close()
+        if self.sock is not None:
+            self.sock.close()
+        if self.ui is not None:
+            time.sleep(0.15)
+            self.ui.close()
 
 
 def cursor():
@@ -296,10 +350,9 @@ def unblank_pictures():
         time.sleep(0.1)
 
 
-def capture():
+def capture_full():
+    """The whole desktop in one picture via spectacle (the slow old way, ~650 ms): only when ScreenShot2 fails."""
     from PySide6.QtGui import QImage
-    if blanked():
-        unblank_pictures()
     os.makedirs(OUT, exist_ok=True)
     full = os.path.join(OUT, f"desktop-{os.getpid()}.png")
     for _ in range(3):
@@ -317,53 +370,107 @@ def capture():
     return img
 
 
-def crop(scr, img, n):
+_unblanked = False
+
+
+def capture(scr, names):
+    """-> {name: QImage of that screen}. each screen straight from KWin's ScreenShot2 (~5-10 ms) instead of
+    a spectacle run per picture."""
+    global _unblanked
+    if not _unblanked and blanked():
+        unblank_pictures()
+        _unblanked = True
+    try:
+        from vc import kwinbus
+        return {n: kwinbus.grab(scr[n]["output"]) for n in names}
+    except Exception:  # noqa: BLE001
+        pass
     from PySide6.QtCore import QRect
+    img = capture_full()
     W = max(s["x"] + s["w"] for s in scr.values())
     k = img.width() / W                 # picture pixels per desktop unit in the full capture
-    s = scr[n]
-    return img.copy(QRect(round(s["x"] * k), round(s["y"] * k), round(s["w"] * k), round(s["h"] * k))), k
-
-
-def settled(scr, names, limit=2.0):
-    """Capture until two pictures in a row are (almost) the same: the screen has finished reacting. A blinking
-    cursor or a small spinner does not count as change. Gives up waiting after `limit` seconds."""
-    import numpy as np
-    from PySide6.QtGui import QImage
-    t0, prev, img = time.time(), None, None
-    while True:
-        img = capture()
-        now = []
-        for n in names:
-            small = crop(scr, img, n)[0].scaledToWidth(320).convertToFormat(QImage.Format_RGB32)
-            now.append(np.frombuffer(bytes(small.constBits()), dtype=np.uint8).astype(np.int16))
-        if prev is not None and all(a.shape == b.shape and (np.abs(a - b) > 24).mean() < 0.004
-                                    for a, b in zip(now, prev)):
-            return img
-        if time.time() - t0 > limit:
-            return img
-        prev = now
-        time.sleep(0.12)
-
-
-def save(scr, img, names, box=None, note=""):
-    from PySide6.QtCore import QRect, Qt
+    out = {}
     for n in names:
         s = scr[n]
-        part, k = crop(scr, img, n)
+        out[n] = img.copy(QRect(round(s["x"] * k), round(s["y"] * k), round(s["w"] * k), round(s["h"] * k)))
+    return out
+
+
+def small(img):
+    """A coarse copy of a picture as numbers, to compare two moments cheaply."""
+    import numpy as np
+    from PySide6.QtGui import QImage
+    i = img.convertToFormat(QImage.Format_RGB32)
+    a = np.frombuffer(bytes(i.constBits()), dtype=np.uint8).reshape(i.height(), i.bytesPerLine() // 4, 4)
+    step = max(1, i.width() // 400)
+    return a[::step, :i.width():step, :3].astype(np.int16)
+
+
+def differs(a, b, live=None):
+    """-> share of the picture that changed (0..1); a blinking cursor or a small spinner hardly counts. `live` =
+    places that were already moving before the action (a playing video): they do not count."""
+    if a is None or b is None or a.shape != b.shape:
+        return 1.0
+    d = (abs(a - b) > 24).any(axis=2)
+    if live is not None and live.shape == d.shape:
+        d &= ~live
+    return float(d.mean())
+
+
+def moving(a, b):
+    """Where two pictures taken a moment apart differ (grown a little): a video, an animation."""
+    import numpy as np
+    d = (abs(a - b) > 24).any(axis=2)
+    g = d.copy()
+    for dy, dx in ((-2, 0), (2, 0), (0, -2), (0, 2), (-2, -2), (2, 2), (-2, 2), (2, -2)):
+        g |= np.roll(np.roll(d, dy, axis=0), dx, axis=1)
+    return g
+
+
+def settled(scr, names, limit=2.0, quiet=0.25, before=None, first=0.6, live=None):
+    """Capture until the screens have not changed for `quiet` seconds: the screen has finished reacting. With
+    `before` ({name: small picture from before the action}): until something has changed at all, keep looking for
+    up to `first` seconds (a page or dialog often starts drawing a moment later). Gives up after `limit` seconds.
+    -> {name: QImage}"""
+    t0 = last_change = time.time()
+    prev, moved = None, not before
+    while True:
+        imgs = capture(scr, names)
+        now = [small(imgs[n]) for n in names]
+        live = live or {}
+        if not moved and any(differs(before.get(n), a, live.get(n)) > 0.001 for n, a in zip(names, now) if n in before):
+            moved = True
+        if prev is None or any(differs(a, b, live.get(n)) > 0.002 for n, a, b in zip(names, now, prev)):
+            last_change = time.time()
+        elif time.time() - last_change >= quiet and (moved or time.time() - t0 >= first):
+            return imgs
+        if time.time() - t0 > limit:
+            return imgs
+        prev = now
+        time.sleep(0.04)
+
+
+def save(scr, imgs, names, box=None, note=""):
+    from PySide6.QtCore import QRect, Qt
+    os.makedirs(OUT, exist_ok=True)
+    for n in names:
+        s = scr[n]
+        part = imgs[n]
+        k = part.width() / s["w"]               # picture pixels per desktop unit
         if box:
             bx, by, bw, bh = [float(v) / s["f"] * k for v in box]
             part = part.copy(QRect(round(bx), round(by), round(bw), round(bh)))
             if max(part.width(), part.height()) > 2000:
                 part = part.scaled(2000, 2000, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             path = os.path.join(OUT, f"{n}-closeup.png")
-            part.save(path)
+            part.save(path, "PNG", 80)
             print(f"{path}  close-up of {n} at {box[0]},{box[1]} size {box[2]}x{box[3]} (do not click using this "
                   f"picture's coordinates)")
         else:
-            part = part.scaled(s["pw"], s["ph"], Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            if (part.width(), part.height()) != (s["pw"], s["ph"]):
+                part = part.scaled(s["pw"], s["ph"], Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             path = os.path.join(OUT, f"{n}.png")
-            part.save(path)
+            part.save(path, "PNG", 80)
             print(f"{path}  screen '{n}' {s['pw']}x{s['ph']}{note}")
 
 
@@ -373,8 +480,8 @@ def shot(scr, which, box=None):
     # them); it is excluded from capture, so it is not in the picture
     gx, gy = middle(scr, names[0] if len(names) == 1 else None)
     ghost(scr, gx, gy, label="Looking")
-    time.sleep(0.05)
-    save(scr, capture(), names, box)
+    os.makedirs(OUT, exist_ok=True)
+    save(scr, capture(scr, names), names, box)
 
 
 class Session:
@@ -383,6 +490,18 @@ class Session:
     def __init__(self, scr):
         self.scr, self.p, self.home, self.touched, self.parked = scr, None, None, [], False
         self.bor = None
+        self.before = {}                    # screen -> coarse picture from before the first action on it
+        self.live = {}                      # screen -> where it was already moving then (video): ignored
+
+    def note_before(self, name):
+        if name in self.scr and name not in self.before:
+            try:
+                a = small(capture(self.scr, [name])[name])
+                time.sleep(0.05)
+                b = small(capture(self.scr, [name])[name])
+                self.before[name], self.live[name] = b, moving(a, b)
+            except SystemExit:
+                pass
 
     def begin(self, cmd):
         """Hold the user's keyboard and mouse for this burst; keys and typing go to the agent's window."""
@@ -438,6 +557,7 @@ class Session:
                                                  "scroll": "X Y <clicks>"}[cmd])
             gx, gy = to_global(scr, a[0], a[1], a[2])
             name = pick(scr, a[0])
+            self.note_before(name)
             if name not in self.touched:
                 self.touched.append(name)
             doing = {"move": "Moving", "drag": "Dragging", "scroll": "Scrolling",
@@ -450,9 +570,10 @@ class Session:
             e = p.e
             self.remember()
             if not first:
-                time.sleep(0.12)
+                time.sleep(0.05)
             p.move(gx, gy)
             self.parked = cmd == "move"
+            self.acted_at = (gx, gy)
             if cmd == "click":
                 code = e.BTN_RIGHT if "--right" in flags else e.BTN_MIDDLE if "--middle" in flags else e.BTN_LEFT
                 ghost(scr, gx, gy, click=True, label=doing)
@@ -465,7 +586,7 @@ class Session:
                 p.glide(gx, gy, tx, ty, 20)
                 time.sleep(0.15)
                 p.button(e.BTN_LEFT, False)
-                self.last = (tx, ty)
+                self.last = self.acted_at = (tx, ty)
             elif cmd == "scroll":
                 p.wheel(int(float(a[3])))
                 time.sleep(0.05)
@@ -473,6 +594,7 @@ class Session:
             if not a:
                 die("key needs a key or combination, e.g. ctrl+s")
             self.show_here("Pressing " + " ".join(a)[:20])
+            self.note_before(self.last_screen())
             p = self.pointer()
             for combo in a:
                 p.combo(combo)
@@ -482,11 +604,20 @@ class Session:
             if not text:
                 die("type needs some text")
             self.show_here("Typing")
+            self.note_before(self.last_screen())
             subprocess.run(["/usr/bin/ydotool", "type", "--key-delay", "2", "--escape=0", "--", text], timeout=120)
         elif cmd == "wait":
             time.sleep(min(30.0, float(a[0]) if a else 1.0))
         else:
             die(f"'{cmd}' cannot be used here; actions are click, move, drag, scroll, key, type, wait")
+
+    def last_screen(self):
+        if self.touched:
+            return self.touched[-1]
+        try:
+            return open(os.path.join(RUN, "last-screen")).read().strip()
+        except OSError:
+            return "main"
 
     def show_here(self, label):
         """The orange pointer with a label: where it last acted, or in the middle of the screen it last used."""
@@ -533,7 +664,35 @@ class Session:
                 ghost(self.scr, *self.last, label="Looking")   # stays where it acted (excluded from capture)
             else:
                 ghost(self.scr, *middle(self.scr, names[0]), label="Looking")
-            save(self.scr, settled(self.scr, names, 1.2), names, note="  (after the action, once the screen settled)")
+            imgs = settled(self.scr, names, 2.0, before=self.before, live=self.live)
+            save(self.scr, imgs, names, note="  (after the action, once the screen settled)")
+            self.report(imgs, names)
+
+    def report(self, imgs, names):
+        """Say whether the action changed anything (like DeskDive's verify step, without a model): an agent that
+        reads 'nothing changed' knows the click missed or the app is still busy, before studying the picture."""
+        for n in names:
+            if n not in self.before:
+                continue
+            after = small(imgs[n])
+            share = differs(self.before[n], after, self.live.get(n))
+            near = ""
+            at = getattr(self, "acted_at", None)
+            if at and which_screen(self.scr, *at) == n:
+                s = self.scr[n]
+                k = after.shape[1] / s["w"]
+                cx, cy = (at[0] - s["x"]) * k, (at[1] - s["y"]) * k
+                r = max(4, int(120 * k))
+                y0, x0 = max(0, int(cy) - r), max(0, int(cx) - r)
+                b, a = self.before[n][y0:int(cy) + r, x0:int(cx) + r], after[y0:int(cy) + r, x0:int(cx) + r]
+                lv = self.live.get(n)
+                lv = lv[y0:int(cy) + r, x0:int(cx) + r] if lv is not None else None
+                if a.size:
+                    near = ", around the pointer: " + ("changed" if differs(b, a, lv) > 0.01 else "no change")
+            if share < 0.001:
+                print(f"change on '{n}': NOTHING changed (the action may have missed, or the app is still busy)")
+            else:
+                print(f"change on '{n}': {share * 100:.1f}% of the screen{near}")
 
 
 def main():
@@ -566,7 +725,7 @@ def main():
                 args = [x for x in part[1:] if part[0] == "type" or not (
                     x.startswith("--") and not x.lstrip("-").replace(".", "").isdigit())]
                 ses.run(part[0], args, fl)
-                time.sleep(0.08)
+                time.sleep(0.05)
         finally:
             ses.finish(not no_shot)
         return

@@ -98,7 +98,9 @@ PYMODS=(
   "Xlib|the agent desks (python-xlib / python3-xlib)|1"
   "evdev|noticing your own keyboard and mouse use (python-evdev / python3-evdev)|1"
   "PIL|screen pictures (python-pillow / python3-pil)|1"
-  "numpy|sound level checks (python-numpy / python3-numpy)|0"
+  "numpy|sound level checks and waiting for the screen to settle (python-numpy / python3-numpy)|0"
+  "dbus|fast screenshots and window control from KWin, else slower spectacle (python-dbus / python3-dbus)|0"
+  "gi|the same, with dbus (python-gobject / python3-gi)|0"
 )
 
 check() {

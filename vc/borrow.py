@@ -23,6 +23,11 @@ RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()
 # ------------------------------------------------------------------ windows (KWin scripting)
 def kwin(js):
     """Run a KWin script; -> the lines it out()-ed."""
+    try:                                    # straight over D-Bus (~1-10 ms instead of ~80-150 ms)
+        from vc import kwinbus
+        return kwinbus.script(js)
+    except Exception:  # noqa: BLE001
+        pass
     os.makedirs(RUN, exist_ok=True)
     name = "vcb" + str(time.time_ns())
     path = os.path.join(RUN, name + ".js")

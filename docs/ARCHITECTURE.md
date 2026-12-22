@@ -157,6 +157,15 @@ desk, your screens), worked out from its commands; SSH aliases get display names
   `/dev/uinput`; agents use it too (`vc-screen help`). Each action waits until the screen settles and prints a
   fresh picture. Screenshots are never kept: they go to a temporary folder and are deleted when the look, click
   or agent is done. Looking at the screen happens only when the request is about the screen.
+  Speed: pictures come straight from KWin's `org.kde.KWin.ScreenShot2` (one screen at a time, ~5-10 ms) and KWin
+  scripts answer over D-Bus (`vc/kwinbus.py`, python-dbus + python-gobject); without those it falls back to
+  spectacle and `journalctl`. The virtual pointer stays alive between actions in the on-demand user unit
+  `vc-pointer` (`vc/pointerd.py`, quits after 5 minutes unused), so no action waits for a new device. "Settled"
+  means: something changed (or 0.6 s passed) and then nothing changed for 0.25 s, ignoring places that were
+  already moving before the action (a playing video). After the picture a `change on '<screen>':` line says how
+  much changed and whether it changed around the pointer, so an agent sees at once when a click missed.
+  `vc-desk` does the same on the agent desks; their Firefox draws in software (`gfx.webrender.software`) because
+  Xwayland paces GPU frames of a hidden window at ~1 per 0.7 s, which made every page react late.
 - `bin/vc-cursor`: the assistant's orange pointer (layer-shell overlay). Every `shot` shows it "Looking" in the
   middle of the screen; typing shows it too. Its windows are KWin `excludeFromCapture` (script
   `vc-cursor-exclude`, by pid), so it is never in a picture. Not shown while the screens are blanked.
