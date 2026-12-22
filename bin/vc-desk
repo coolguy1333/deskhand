@@ -35,6 +35,8 @@ agent can browse, download and upload without touching the user's screens, point
 
 X and Y are pixels in the picture `shot` saves (1:1, no scaling). The strip under the desk is not part of it. Every action waits by itself until the desk has
 stopped changing and prints the path of a fresh picture: never add `sleep` or a separate `shot` after an action.
+A "change:" line follows: how much of the desk changed and whether it changed around the pointer. "NOTHING changed"
+means the click probably missed or the page is still loading: look at the picture before trying again.
 The desk's Firefox has its OWN profile: it is only signed in to sites the user signed in to on the desk. Downloads go to
 ~/Downloads like the user's own browser. Pictures go to $VC_SCREEN_DIR or the runtime directory.
 """
@@ -286,19 +288,20 @@ class Desk:
         x, y = max(0, min(W - 1, int(float(x)))), max(0, min(H - 1, int(float(y))))
         self.xtest.fake_input(self.d, self.X.MotionNotify, x=x, y=y)
         self.d.sync()
-        time.sleep(0.04)
+        time.sleep(0.012)
         return x, y
 
     def button(self, b, down):
         self.xtest.fake_input(self.d, self.X.ButtonPress if down else self.X.ButtonRelease, b)
         self.d.sync()
-        time.sleep(0.04)
+        time.sleep(0.015)
 
     def click(self, b=1, times=1):
-        for _ in range(times):
+        for i in range(times):
+            if i:
+                time.sleep(0.03)
             self.button(b, True)
             self.button(b, False)
-            time.sleep(0.06)
 
     ALIAS = {"ctrl": "Control_L", "control": "Control_L", "shift": "Shift_L", "alt": "Alt_L", "super": "Super_L",
              "meta": "Super_L", "win": "Super_L", "esc": "Escape", "escape": "Escape", "enter": "Return",
@@ -380,19 +383,53 @@ class Desk:
         raw = self.root.get_image(0, 0, W, H, self.X.ZPixmap, 0xffffffff).data
         return np.frombuffer(raw, dtype=np.uint8).reshape(H, W, 4)
 
-    def settled(self, limit=2.0):
+    @staticmethod
+    def small(arr):
         import numpy as np
-        t0, prev = time.time(), None
+        return arr[::3, ::3, :3].astype(np.int16)
+
+    @staticmethod
+    def differs(a, b):
+        if a is None or b is None or a.shape != b.shape:
+            return 1.0
+        return float((abs(a - b) > 24).any(axis=2).mean())
+
+    def settled(self, limit=2.0, quiet=0.25, before=None, first=0.6):
+        """Grab every 40 ms (a grab is ~6 ms) until nothing has changed for `quiet` seconds; with `before`
+        (a small() picture from before the action), first wait up to `first` seconds for anything to change."""
+        t0 = last_change = time.time()
+        prev, moved = None, before is None
         while True:
             self.tidy()
             now = self.grab()
-            small = now[::3, ::3, :3].astype(np.int16)
-            if prev is not None and (np.abs(small - prev) > 24).mean() < 0.004:
+            sm = self.small(now)
+            if not moved and self.differs(before, sm) > 0.001:
+                moved = True
+            if prev is None or self.differs(prev, sm) > 0.002:
+                last_change = time.time()
+            elif time.time() - last_change >= quiet and (moved or time.time() - t0 >= first):
                 return now
             if time.time() - t0 > limit:
                 return now
-            prev = small
-            time.sleep(0.12)
+            prev = sm
+            time.sleep(0.04)
+
+    def report(self, before, after, at=None):
+        """Whether the action changed anything, so the agent knows at once if a click missed."""
+        if before is None:
+            return
+        a = self.small(after)
+        share = self.differs(before, a)
+        near = ""
+        if at:
+            cx, cy, r = int(float(at[0])) // 3, int(float(at[1])) // 3, 40
+            b2, a2 = before[max(0, cy - r):cy + r, max(0, cx - r):cx + r], a[max(0, cy - r):cy + r, max(0, cx - r):cx + r]
+            if a2.size:
+                near = ", around the pointer: " + ("changed" if self.differs(b2, a2) > 0.01 else "no change")
+        if share < 0.001:
+            print("change: NOTHING changed on the desk (the action may have missed, or the page is still loading)")
+        else:
+            print(f"change: {share * 100:.1f}% of the desk{near}")
 
     def save(self, arr, box=None, note=""):
         from PySide6.QtGui import QImage
@@ -571,7 +608,10 @@ def open_url(desk, url, new_tab=False, fresh=True):
                          ("browser.tabs.warnOnClose", "false"), ("browser.warnOnQuit", "false"),
                          ("browser.startup.homepage_override.mstone", '"ignore"'),
                          ("browser.sessionstore.interval", 2000),
-                         ("browser.tabs.closeWindowWithLastTab", "false")):        # vc-desk return reads the address
+                         ("browser.tabs.closeWindowWithLastTab", "false"),        # vc-desk return reads the address
+                         # the desk window is hidden, so Xwayland paces GPU-drawn frames at its slow
+                         # fallback rate: a page showed a click ~0.7 s late. Software drawing shows it in ~0.1 s.
+                         ("gfx.webrender.software", "true")):
                 f.write(f'user_pref("{k}", {v});\n')
         subprocess.run(["systemctl", "--user", "reset-failed", f"{FF_UNIT}.service"], capture_output=True)
         env = desk_env()
@@ -598,14 +638,14 @@ def open_url(desk, url, new_tab=False, fresh=True):
     desk.move(W // 2, H // 2)
     if new_tab or not url:
         desk.combo("ctrl+t")
-        time.sleep(0.5)
+        time.sleep(0.3)
     if url:
         desk.combo("ctrl+l")
         time.sleep(0.15)
         desk.type(url)
         time.sleep(0.1)
         desk.combo("enter")
-        time.sleep(0.8)
+        time.sleep(0.1)
 
 
 def bring(desk, query, no_shot=False):
@@ -645,6 +685,7 @@ def bring(desk, query, no_shot=False):
         n = his_signin_for(t["url"])
         for i, u in enumerate(others):
             open_url(desk, u, new_tab=i > 0, fresh=False)
+            time.sleep(0.7)                  # (open_url no longer waits for the page itself)
         open_url(desk, t["url"], new_tab=bool(others), fresh=False)
         with open(BROUGHT, "w") as f:
             json.dump({"url": t["url"], "title": t["title"], "at": time.time()}, f)
@@ -927,11 +968,12 @@ def main():
     if cmd == "open":
         new_tab = "--new-tab" in a
         a = [x for x in a if x != "--new-tab"]
+        before = desk.small(desk.grab()) if not no_shot and firefox_running() else None
         open_url(desk, a[0] if a else "", new_tab=new_tab)
         print("ok")
         if not no_shot:
-            time.sleep(0.6)
-            desk.save(desk.settled(4.0), note="  (after opening, once it settled)")
+            # no fixed 1.4 s wait: watch for the page to start drawing, then for it to be still for 0.5 s
+            desk.save(desk.settled(4.0, quiet=0.5, before=before, first=2.0), note="  (after opening, once it settled)")
     elif cmd == "run":
         if not a:
             die("run needs a command")
@@ -978,6 +1020,8 @@ def main():
         parts = [p for p in parts + [cur] if p]
         if not parts:
             die('do needs actions, e.g. do key ctrl+l , type "example.com" , key enter')
+        before = None if no_shot else desk.small(desk.grab())
+        at = None
         for part in parts:
             fl = {x for x in part[1:] if x.startswith("--")} if part[0] != "type" else set()
             args = [x for x in part[1:] if part[0] == "type" or not (
@@ -986,20 +1030,29 @@ def main():
                 open_url(desk, args[0] if args else "", new_tab="--new-tab" in fl)
             else:
                 desk.run(part[0], args, fl)
-            time.sleep(0.08)
+                if part[0] in ("click", "move", "scroll") and len(args) >= 2:
+                    at = args[:2]
+                elif part[0] == "drag" and len(args) >= 4:
+                    at = args[2:4]
+            time.sleep(0.05)
         print("ok")
         if not no_shot:
-            time.sleep(0.25)
-            desk.save(desk.settled(), note="  (after the actions, once it settled)")
+            after = desk.settled(before=before, first=0.45)
+            desk.save(after, note="  (after the actions, once it settled)")
+            desk.report(before, after, at)
     elif cmd in ("move", "click", "drag", "scroll", "key", "type", "wait"):
         flags = {x for x in a if x.startswith("--")} if cmd != "type" else set()
         if cmd != "type":
             a = [x for x in a if not (x.startswith("--") and not x.lstrip("-").replace(".", "").isdigit())]
+        shoot = not no_shot and cmd not in ("move", "wait")
+        before = desk.small(desk.grab()) if shoot else None
         desk.run(cmd, a, flags)
         print("ok")
-        if not no_shot and cmd not in ("move", "wait"):
-            time.sleep(0.25)
-            desk.save(desk.settled(), note="  (after the action, once it settled)")
+        if shoot:
+            after = desk.settled(before=before, first=0.45)
+            desk.save(after, note="  (after the action, once it settled)")
+            at = a[:2] if cmd in ("click", "scroll") else a[2:4] if cmd == "drag" else None
+            desk.report(before, after, at)
     else:
         die(f"unknown command {cmd}; run vc-desk help")
 

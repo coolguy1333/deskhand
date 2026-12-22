@@ -14,7 +14,9 @@ depends=('bash' 'python' 'systemd' 'pyside6' 'python-xlib' 'python-evdev' 'pytho
          'kscreen' 'qt6-tools' 'ydotool' 'curl')
 optdepends=('hotscribe: speech to text on the held key (needed for voice input; github.com/coolguy1333/hotscribe)'
             'claude-code: the Claude Code CLI (needed: the brain, questions and agents)'
-            'python-numpy: sound level checks'
+            'python-numpy: sound level checks and screen settling'
+            'python-dbus: fast screenshots and window control straight from KWin'
+            'python-gobject: fast screenshots and window control straight from KWin'
             'layer-shell-qt: the assistant'"'"'s own pointer overlay'
             'xorg-xwayland: hidden desks for agents'
             'firefox: the browser on the agent desks'
@@ -22,7 +24,7 @@ optdepends=('hotscribe: speech to text on the held key (needed for voice input; 
             'konsole: the "watch live" agent window'
             'wl-clipboard: copying from the agent window'
             'libnotify: notifications'
-            'spectacle: screenshots'
+            'spectacle: screenshots when KWin'"'"'s ScreenShot2 cannot be used'
             'spotifast-bin: music commands'
             'ollama: offline fallback model')
 source=("deskhand-v$pkgver-linux.tar.gz::$url/releases/download/v$pkgver/deskhand-v$pkgver-linux.tar.gz")
