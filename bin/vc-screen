@@ -374,7 +374,7 @@ _unblanked = False
 
 
 def capture(scr, names):
-    """-> {name: QImage of that screen}. each screen straight from KWin's ScreenShot2 (~5-10 ms) instead of
+    """-> {name: QImage of that screen}. Each screen straight from KWin's ScreenShot2 (~5-10 ms) instead of
     a spectacle run per picture."""
     global _unblanked
     if not _unblanked and blanked():

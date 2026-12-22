@@ -61,7 +61,8 @@ A few tools talk to specific apps and say so when the app isn't there:
 | [hotscribe](https://github.com/coolguy1333/hotscribe) + `ydotool` | speech to text on the held key, typing | yes |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI (`claude`), signed in | planner, questions, agents (uses your Claude plan) | yes |
 | Xwayland, Firefox, alacritty, konsole | agent desks, their live activity strip, the "watch live" window | for agents |
-| `layer-shell-qt`, `wl-clipboard`, `libnotify`, `spectacle` | the assistant's own pointer, copy, notifications, screenshots | optional |
+| python-dbus, python-gobject, numpy | fast screen pictures and window control straight from KWin, waiting for the screen to settle | recommended |
+| `layer-shell-qt`, `wl-clipboard`, `libnotify`, `spectacle` | the assistant's own pointer, copy, notifications, screenshots (spectacle only when KWin's own can't be used) | optional |
 | ollama | offline fallback model (`install.sh --local-model`) | optional |
 
 A hotkey that runs hotscribe while held: hotscribe's README shows how (for Logitech G-keys it ships a
