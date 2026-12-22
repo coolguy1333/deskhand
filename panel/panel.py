@@ -600,7 +600,21 @@ class Panel(QWidget):
         row.addWidget(no)
         al.addWidget(self.ask_text)
         al.addWidget(self.ask_detail)
-        al.addLayout(row)
+        self.ask_yn = QWidget()               # yes/no questions
+        self.ask_yn.setLayout(row)
+        row.setContentsMargins(0, 0, 0, 0)
+        al.addWidget(self.ask_yn)
+        self.ask_opts = QWidget()             # an agent's choices: one tap picks; "pick several" = toggles + Send
+        self.ask_opts_grid = QGridLayout(self.ask_opts)
+        self.ask_opts_grid.setContentsMargins(0, 0, 0, 0)
+        self.ask_opts_grid.setSpacing(6)
+        self.ask_opt_buttons, self.ask_shape = [], None
+        al.addWidget(self.ask_opts)
+        self.ask_multi_send = QPushButton("Send")
+        self.ask_multi_send.setObjectName("yes")
+        self.ask_multi_send.clicked.connect(self.send_picks)
+        al.addWidget(self.ask_multi_send)
+        self.ask_multi_send.hide()
         row2 = QHBoxLayout()                 # or answer in words: "yes but use the other printer", a code, ...
         self.ask_reply = QLineEdit()
         self.ask_reply.setPlaceholderText("Or type a reply…")
@@ -764,13 +778,58 @@ class Panel(QWidget):
         self.reply.setText(trunc(h.get("say") or ("Done" if h.get("ok") else "That didn't work"), 260))
         self.reply.setStyleSheet("" if h.get("ok") else f"color: {BAD};")
 
+    def draw_options(self, p):
+        """Yes/No for a permission question; the agent's choices as big buttons otherwise; nothing but the reply
+        box for an open question."""
+        qkind, opts = p.get("qkind") or "yesno", list(p.get("options") or [])
+        shape = (p.get("kind"), qkind, tuple(opts), p.get("question"))
+        self.ask_yn.setVisible(qkind == "yesno")
+        self.ask_reply.setPlaceholderText({"yesno": "Or type a reply…", "text": "Type your answer…"}.get(
+            qkind, "Or type your own answer…"))
+        if shape == self.ask_shape:
+            return
+        self.ask_shape = shape
+        for b in self.ask_opt_buttons:
+            b.setParent(None)
+            b.deleteLater()
+        self.ask_opt_buttons = []
+        multi = qkind == "multi"
+        per_row = 1 if any(len(o) > 16 for o in opts) else 2
+        for i, o in enumerate(opts):
+            b = QPushButton(trunc(o, 44))
+            b.setToolTip(o)
+            b.setObjectName("chip" if multi else "no")
+            b.setMinimumHeight(46)
+            if multi:
+                b.setCheckable(True)
+                b.toggled.connect(lambda _on: self.ask_multi_send.setText(
+                    f"Send ({sum(x.isChecked() for x in self.ask_opt_buttons)})"))
+            else:
+                b.clicked.connect(lambda _=False, v=o: self.tap_ok() and self.send({"op": "confirm", "picks": [v]}))
+            b.setProperty("opt", o)
+            self.ask_opts_grid.addWidget(b, i // per_row, i % per_row)
+            self.ask_opt_buttons.append(b)
+        self.ask_opts.setVisible(bool(opts))
+        self.ask_multi_send.setVisible(multi)
+        self.ask_multi_send.setText("Send (0)")
+
+    def send_picks(self):
+        if not self.tap_ok():
+            return
+        picks = [b.property("opt") for b in self.ask_opt_buttons if b.isChecked()]
+        if picks:
+            self.send({"op": "confirm", "picks": picks})
+
     def draw_pending(self, p):
         if bool(p) != self.ask_card.isVisible():
             self.layout_jump = time.time()      # everything below moved: a tap now may land on the wrong button
         if not p:
             self.ask_card.hide()
+            self.ask_shape = None
             return
-        self.ask_text.setText(trunc(p["say"], 200))
+        self.draw_options(p)
+        open_q = (p.get("qkind") or "yesno") != "yesno" and p.get("question")
+        self.ask_text.setText(trunc(p["question"] if open_q else p["say"], 200))   # the choices are the buttons
         self.ask_detail.setText(trunc(p.get("detail", "").split("\n")[0], 90))   # which agent; the rest is in Activity
         self.ask_card.show()
         self.show_tab("now")

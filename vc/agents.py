@@ -32,6 +32,17 @@ code, a choice between their printers): NEEDS_PERMISSION: Get <the thing> from y
 A yes to a "Get … from you" means THE USER does that part; it never lets you click on their screens. Permission to click and \
 type on their screens comes ONLY from a yes to "Use your screen (mouse and keyboard) to <what>" or from them asking for \
 their screen; "go to your own desk" takes it back. Before clicking there, never guess: `test -e {work}/user-screen-ok`.
+- QUESTIONS THAT ARE NOT YES/NO: when you need the user to CHOOSE or TELL you something (which printer, which of these \
+files to keep, what to call it, a number), do not dress it up as a yes/no question. End your reply with these \
+lines and nothing after them:
+NEEDS_ANSWER: <the question, under 20 words, plain words that read well aloud>
+OPTIONS: <choice> | <choice> | <choice>
+PICK: several
+REASON: <why you need it, under 15 words>
+  OPTIONS = 2 to 6 short choices (a few words each, no file paths), separated by " | "; leave the line out for an \
+open question they answer in their own words. Add PICK: several only when they may choose more than one; leave it out \
+otherwise. They can always answer in their own words instead of picking. You are resumed with their answer. Use \
+NEEDS_PERMISSION (above) only for a real yes/no about doing something.
 - YOUR OWN DESK: `{desk}` is a separate, hidden desktop, yours alone (other agents get their own; `{desk}` always \
 works on yours, so never set VC_DESK or copy a desk number from notes) with its own mouse, keyboard and Firefox (run \
 `{desk} help` once). Use it for anything on the web: searching sites, downloading, uploading, web apps. It cannot \
@@ -151,6 +162,103 @@ def own_rules():
 def hosts():
     """SSH host aliases -> display names (setting ssh_hosts), for where an agent is working."""
     return {str(k).lower(): str(v) for k, v in (config.load().get("ssh_hosts") or {}).items()}
+
+
+_QUESTION = re.compile(r"NEEDS_ANSWER:\s*(?P<q>[^\n]+)\s*\n(?P<rest>(?:[ \t]*(?:OPTIONS|PICK|REASON):[^\n]*\n?)*)")
+
+
+def parse_question(final):
+    """The question an agent's reply ends with, or None:
+    {"what", "why", "kind": "yesno" | "choice" | "multi" | "text", "options": [...]}"""
+    final = final or ""
+    q = None
+    for m in _QUESTION.finditer(final):         # NEEDS_ANSWER / OPTIONS / PICK / REASON, any order after the question
+        q = m
+    p = None
+    for m in re.finditer(r"NEEDS_PERMISSION:\s*(.+?)\s*\n\s*REASON:\s*([^\n]+)", final):     # REASON = its one line
+        p = m
+    if p and (not q or p.start() > q.start()):
+        return {"what": p.group(1).strip(), "why": p.group(2).strip(), "kind": "yesno"}
+    if not q:
+        return None
+    fields = {}
+    for line in q.group("rest").splitlines():
+        k, _, v = line.strip().partition(":")
+        if k in ("OPTIONS", "PICK", "REASON"):
+            fields[k] = v.strip()
+    opts = []
+    for o in re.split(r"\s*\|\s*|\s+/\s+", fields.get("OPTIONS", "")):
+        o = re.sub(r"^\s*(?:\d+[.)]|[-*•])\s*", "", o).strip().strip("\"'")[:80]
+        if o and o.lower() not in (x.lower() for x in opts):
+            opts.append(o)
+    opts = opts[:8]
+    several = bool(re.match(r"\s*(?:several|many|multiple|more|any|some|all|yes)\b", fields.get("PICK", ""), re.I))
+    kind = ("multi" if several else "choice") if len(opts) >= 2 else "text"
+    if len(opts) < 2:
+        opts = []
+    return {"what": q.group("q").strip(), "why": re.split(r"\s*SPOKEN:", fields.get("REASON", ""))[0].strip(),
+            "kind": kind, "options": opts}
+
+
+_ORD = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8,
+        "1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5, "6th": 6}
+_CARD = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
+_OPT_FILLER = set("the a an option options number choice pick picked choose take go with use i id i'd ill i'll want "
+              "like please lets let's do that this one ones and or plus also both of them it is its it's would "
+              "be just um uh okay ok yeah yes sure".split())
+
+
+def _words(t):
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", (t or "").lower())
+
+
+def match_options(text, options, multi=False):
+    """Which of the options a spoken or typed reply picks: ["Printer B"], [] when it is not (only) a pick.
+    "2", "the second one", "printer b", "first and third", "both", "all of them"."""
+    if not options or not (text or "").strip():
+        return []
+    words = _words(text)
+    if not words or re.search(r"\b(?:not|no|none|neither|nor|except|but|don'?t|without|instead|other)\b", text, re.I):
+        return []
+    low = " " + " ".join(words) + " "
+    if multi and re.fullmatch(r"\s*(?:(?:yes |ok |okay )?(?:all|every|everything)(?: of)?(?: them| those| these| one| ones| options)?)\s*", low):
+        return list(options)
+    if len(options) == 2 and multi and re.fullmatch(r"(?:yes |ok |okay )?both(?: of)?(?: them| those| these)?", low.strip()):
+        return list(options)
+    picked, used = [], set()
+    # option names first (they may contain numbers: "Model 2")
+    full = [o for o in options if _words(o) and all(w in words for w in _words(o))]
+    for o in full or options:       # every word of the name said beats a match without its small words ("Printer A")
+        ow = [w for w in _words(o) if w not in _OPT_FILLER] or _words(o)
+        if ow and (" " + " ".join(_words(o)) + " " in low or all(w in words for w in ow)):
+            picked.append(o)
+            used.update(_words(o))
+    if not picked:
+        # a reply that is only part of one option's name ("the mini" for "Printer mini")
+        content = [w for w in words if w not in _OPT_FILLER and w not in _ORD and w not in _CARD and not w.isdigit()]
+        if content:
+            hits = [o for o in options if all(w in _words(o) for w in content)]
+            if len(hits) == 1:
+                picked, used = hits, set(content)
+    # numbers: "2", "the second one", "option three", "the last one"
+    nums = []
+    for i, w in enumerate(words):
+        n = _ORD.get(w) or (int(w) if w.isdigit() and len(w) < 3 else None)
+        if n is None and w in _CARD and not (w == "one" and i and (words[i - 1] in _ORD or words[i - 1] in ("last", "this", "that", "other"))):
+            n = _CARD[w]
+        if w == "last" and i + 1 <= len(words):
+            n = len(options)
+        if n and w not in used and 1 <= n <= len(options):
+            nums.append(n)
+            used.add(w)
+    for n in nums:
+        if options[n - 1] not in picked:
+            picked.append(options[n - 1])
+    leftover = [w for w in words if w not in used and w not in _OPT_FILLER and w not in _ORD and w not in _CARD
+                and w != "last" and not w.isdigit()]
+    if not picked or len(leftover) > 2 or (not multi and len(picked) > 1):
+        return []
+    return [o for o in options if o in picked]
 
 
 def places_in(name, inp):
@@ -569,10 +677,10 @@ class Agent:
             final = re.sub(r"^\W{0,3}UPDATE:.*\n?", "", final, flags=re.M)     # progress lines belong to the run
             final = re.sub(r"^\W{0,3}NOT_FOR_ME:.*\n?", "", final, flags=re.M)
             self.report = final.strip()
-            m = re.search(r"NEEDS_PERMISSION:\s*(.+?)\s*\n\s*REASON:\s*([^\n]+)", final)    # REASON = its one line
-            if m:
+            q = parse_question(final)
+            if q:
                 self.status, self.ended = "waiting", None
-                self.ask = {"what": m.group(1).strip(), "why": m.group(2).strip()}
+                self.ask = q
             else:
                 self.status = "done"
                 s = re.search(r"SPOKEN:\s*(.+?)\s*$", final, re.S)
@@ -580,7 +688,11 @@ class Agent:
                                " ".join(re.split(r"(?<=[.!?])\s+", final.strip())[:2]))[:500]
                 self.report = re.sub(r"\n?SPOKEN:.*$", "", self.report, flags=re.S).strip()
         agent_log(self, f"=== {self.status.upper()} after {int(self.ended and self.ended - self.started or time.time() - self.started)} s"
-                        + (f" — wants permission: {self.ask['what']} ({self.ask['why']})" if self.ask else ""))
+                        + ((f" — asks ({self.ask['kind']}): {self.ask['what']} ({self.ask['why']})"
+                            + (" options: " + " | ".join(self.ask["options"]) if self.ask.get("options") else "")
+                            if self.ask.get("kind", "yesno") != "yesno" else
+                            f" — wants permission: {self.ask['what']} ({self.ask['why']})") if self.ask else ""))
+
         if self.report:
             agent_log(self, "REPORT: " + self.report.replace("\n", "\n    ")[:6000])
         self.m.changed(self, finished=True)
@@ -716,6 +828,16 @@ class Agent:
         """Reply to a permission request (yes/no, or an answer in their own words) and carry on."""
         if self.status != "waiting":
             return
+        if self.ask and self.ask.get("kind", "yesno") != "yesno":
+            # a choice or an open question: a bare yes/no is passed on as their words, a reply that names options
+            # is a pick ("the second one", "printer b", "both")
+            words = words or ("yes" if yes else "no")
+            picks = match_options(words, self.ask.get("options") or [], self.ask.get("kind") == "multi")
+            if picks:
+                return self.choose(picks, said=words)
+            agent_log(self, f"ANSWER: {words}")
+            return self.start(f"You asked: {self.ask['what']}. They answered in their own words: \"{words}\". Use that "
+                              "as their answer and carry on (if it truly does not answer the question, ask again).")
         what = self.ask["what"] if self.ask else ""
         hand_off = bool(re.match(r"\s*(?:get|have)\b.*\bfrom you\b", what, re.I))   # something only THE USER can do
         wants_his = bool(re.search(r"\bscreen\b", what, re.I) and re.search(r"\buse\b|mouse|keyboard|click|type", what, re.I))
@@ -744,6 +866,31 @@ class Agent:
         else:
             msg = f"The user said YES to: {what}. Go ahead."
         self.start(msg + self._screen_note(had))
+
+    def choose(self, picks, said=""):
+        """The user picked from the options of its question (panel chips, Watch-live list, or a spoken/typed reply that
+        named them). picks: option texts or 1-based numbers."""
+        if self.status != "waiting" or not self.ask:
+            return
+        opts = self.ask.get("options") or []
+        names = []
+        for p in picks:
+            if isinstance(p, int) or (isinstance(p, str) and p.strip().isdigit()):
+                i = int(p) - 1
+                if 0 <= i < len(opts) and opts[i] not in names:
+                    names.append(opts[i])
+            elif str(p).strip() and str(p).strip() not in names:
+                names.append(str(p).strip())
+        if not names:
+            return
+        agent_log(self, "PICKED: " + " | ".join(names) + (f'  (they said "{said}")' if said and said not in names else ""))
+        if len(names) == 1:
+            msg = f"You asked: {self.ask['what']}. They picked: \"{names[0]}\"."
+        else:
+            msg = f"You asked: {self.ask['what']}. They picked these: " + ", ".join(f'"{n}"' for n in names) + "."
+        if said and len(said.split()) > 3 and not any(said.strip().lower() == n.lower() for n in names):
+            msg += f" Their exact words were: \"{said}\"."
+        self.start(msg + " Carry on with that.")
 
     def _screen_note(self, had):
         """One accurate line about what the user allows on their own screens, when that changed or matters."""

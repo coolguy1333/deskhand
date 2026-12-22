@@ -176,6 +176,11 @@ Esc = interrupt).
 - Agents must stop and ask (`NEEDS_PERMISSION:` + `REASON:`, asked aloud, answered yes/no) before anything
   destructive or hard to undo: deleting data, force-pushing, spending money, sending messages, starting a
   physical machine, restarting shared servers.
+- Questions that are not yes/no (`NEEDS_ANSWER:` with optional `OPTIONS: a | b | c`, `PICK: several`,
+  `REASON:`): pick one, pick several, or answer in your own words. They are read out with their choices, shown
+  as buttons on the panel and as a list in the Watch-live window (arrows or a number, space to tick, Enter),
+  and `deskhand questions` / `deskhand answer [ID] 2` answer them from a terminal. Saying "the second one",
+  an option's name, "both" or "all of them" counts as picking.
 - Agents work on their own hidden desks. `bin/vc-agent-guard` (a Claude Code PreToolUse hook) blocks any
   input tool aimed at your real screens unless you asked for your screen in so many words; looking is fine,
   and pictures are deleted when the job ends.

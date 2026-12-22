@@ -1042,7 +1042,8 @@ class View:
         self.text, self.pos = "", 0
         self.note, self.note_col, self.note_until = "", DIM, 0.0
         self.ctrl_c = 0.0
-        self.choice = 0                         # permission box selection
+        self.choice = 0                         # question box: highlighted row
+        self.checked = set()                    # question box, "pick any": ticked rows
         self.last_status = None
         self.menu_sel, self.stop_armed, self.switch_to = 0, 0.0, None
         self.vis_own, self.bottom_clicks, self.vh = [], {}, 0
@@ -1240,21 +1241,74 @@ class View:
         before = wrap([(text[:pos] + "\x00", "")], self.S.cols - 1, first=[("❯ ", "")], rest=[("  ", "")])
         return len(before) - 1, max(0, width(plain(before[-1]).replace("\x00", "")))
 
+    def ask_opts(self):
+        """(kind, options) of the question it is waiting on: yes/no = ("yesno", ["Yes", "No"])."""
+        ask = (self.agent or {}).get("ask") or {}
+        kind = ask.get("kind") or "yesno"
+        if kind == "yesno":
+            return kind, ["Yes", "No"]
+        return kind, list(ask.get("options") or [])
+
     def ask_box(self, ask, clicks, at):
         what, why = str(ask.get("what") or "It needs your OK"), str(ask.get("why") or "")
+        kind, opts = self.ask_opts()
         w = self.S.cols
-        rows = ["", RULE + "─" * w, f" {B}{CLAY}Permission needed{R}"]
+        head = {"yesno": "Permission needed", "choice": "Question", "multi": "Question · pick any",
+                "text": "Question"}.get(kind, "Question")
+        rows = ["", RULE + "─" * w, f" {B}{CLAY}{head}{R}"]
         rows += wrap([(what, "")], w - 2, first=[(" ", "")], rest=[(" ", "")])
         if why:
             rows.append(f"{RULE}{'╌' * w}{R}")
             rows += wrap([(why, DIM)], w - 2, first=[(" ", "")], rest=[(" ", "")])
-        rows += [f"{RULE}{'╌' * w}{R}", " Do you want to proceed?"]
-        for i, opt in enumerate(("Yes", "No")):
+        rows.append(f"{RULE}{'╌' * w}{R}")
+        if kind == "yesno":
+            rows.append(" Do you want to proceed?")
+        self.choice = min(self.choice, max(0, len(opts) - 1))
+        for i, opt in enumerate(opts):
             sel = i == self.choice
+            box = ("[✓] " if i in self.checked else "[ ] ") if kind == "multi" else ""
             clicks[at + len(rows)] = ("choice", i)
-            rows.append(f" {BLUE if sel else ''}{'❯' if sel else ' '} {i + 1}. {opt}{R}")
-        rows.append(f" {DIM}or type your answer below · esc to cancel{R}")
+            line = wrap([(f"{box}{opt}", BLUE if sel else "")], w - 6,
+                        first=[(f" {'❯' if sel else ' '} {i + 1}. ", BLUE if sel else "")], rest=[("      ", "")])
+            for l in line[:3]:
+                clicks[at + len(rows)] = ("choice", i)
+                rows.append(l + R)
+        hint = {"yesno": "or type your answer below · esc to cancel",
+                "choice": "enter to pick · or type your own answer below · esc to cancel",
+                "multi": "space or number to tick · enter to send · or type your own answer below",
+                "text": "type your answer below and press enter"}[kind if kind in ("yesno", "choice", "multi", "text") else "text"]
+        rows.append(f" {DIM}{hint}{R}")
         return rows
+
+    def pick(self, i=None):
+        """Answer the question it waits on from the list: i = row clicked or number pressed, else the highlighted one
+        (for "pick any": everything ticked)."""
+        kind, opts = self.ask_opts()
+        if not opts:
+            return
+        if i is not None:
+            self.choice = max(0, min(i, len(opts) - 1))
+        if kind == "yesno":
+            self.send("yes" if self.choice == 0 else "no")
+            return
+        if kind == "multi":
+            picks = [opts[k] for k in sorted(self.checked) if k < len(opts)] or [opts[self.choice]]
+        else:
+            picks = [opts[self.choice]]
+        r = daemon({"op": "agent_answer", "id": self.aid, "picks": picks, "via": "watch window"})
+        self.checked = set()
+        if r.get("ok"):
+            self.say("✓ " + ("Picked: " + ", ".join(picks))[:80], GREEN)
+            self.cur.scroll = 0
+        else:
+            self.say("✕ " + (r.get("say") or "Couldn't reach deskhand."), RED, 6)
+
+    def tick(self, i):
+        kind, opts = self.ask_opts()
+        if kind != "multi" or not 0 <= i < len(opts):
+            return
+        self.choice = i
+        self.checked ^= {i}
 
     # ── drawing ──
     def refresh(self, full=False):
@@ -1304,7 +1358,7 @@ class View:
         if st == old:
             return
         if st != "waiting":
-            self.choice = 0
+            self.choice, self.checked = 0, set()
         if st in ("done", "failed", "stopped"):
             took = dur((a.get("ended") or time.time()) - (a.get("started") or time.time()))
             at = time.strftime("%-I:%M %p", time.localtime(a.get("ended") or time.time()))
@@ -1366,7 +1420,9 @@ class View:
         self.text, self.pos = "", 0
         a = self.agent or {}
         if a.get("status") == "waiting" and not text:
-            text = "yes" if self.choice == 0 else "no"
+            if self.ask_opts()[1]:
+                return self.pick()
+            return
         if not text and now and self.inbox and self.running():
             return self.send_queued()                     # Ctrl+Enter on an empty box: the queued messages go now
         if text:
@@ -1613,9 +1669,11 @@ class View:
         elif kind == "bottom":
             self.cur.scroll = 0
         elif kind == "choice":
-            self.choice = act[1]
-            self.text = ""
-            self.submit()
+            if self.ask_opts()[0] == "multi":
+                self.tick(act[1])
+            else:
+                self.text = ""
+                self.pick(act[1])
         elif kind == "menu":
             self.menu_sel = act[1]
             self.submit()
@@ -2060,10 +2118,10 @@ class View:
                 self.menu_sel = (self.menu_sel - 1) % len(menu)
             elif menu and rest.startswith(("\x1b[B", "\x1bOB")):
                 self.menu_sel = (self.menu_sel + 1) % len(menu)
-            elif rest.startswith(("\x1b[A", "\x1bOA")) and waiting and not self.text:
-                self.choice = 0
-            elif rest.startswith(("\x1b[B", "\x1bOB")) and waiting and not self.text:
-                self.choice = 1
+            elif rest.startswith(("\x1b[A", "\x1bOA")) and waiting and not self.text and self.ask_opts()[1]:
+                self.choice = (self.choice - 1) % len(self.ask_opts()[1])
+            elif rest.startswith(("\x1b[B", "\x1bOB")) and waiting and not self.text and self.ask_opts()[1]:
+                self.choice = (self.choice + 1) % len(self.ask_opts()[1])
             elif rest.startswith(("\x1b[D", "\x1bOD")):
                 self.pos = max(0, self.pos - 1)
             elif rest.startswith(("\x1b[C", "\x1bOC")):
@@ -2119,9 +2177,13 @@ class View:
                     self.pos = len(self.text)
                 elif fl:
                     self.pick_file(fl[min(self.menu_sel, len(fl) - 1)])
-            elif waiting and not self.text and c in "12":
-                self.choice = int(c) - 1
-                self.submit()
+            elif waiting and not self.text and c.isdigit() and 1 <= int(c) <= len(self.ask_opts()[1]):
+                if self.ask_opts()[0] == "multi":
+                    self.tick(int(c) - 1)
+                else:
+                    self.pick(int(c) - 1)
+            elif waiting and not self.text and c == " " and self.ask_opts()[0] == "multi":
+                self.tick(self.choice)
             elif c >= " ":
                 self.text = self.text[:self.pos] + c + self.text[self.pos:]
                 self.pos += 1

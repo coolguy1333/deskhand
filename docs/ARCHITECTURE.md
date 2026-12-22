@@ -139,6 +139,11 @@ desk, your screens), worked out from its commands; SSH aliases get display names
 
 - An agent that ends with `NEEDS_PERMISSION:` / `REASON:` lines (parsed in `vc/agents.py`) is asked aloud; your
   answer resumes it.
+- `NEEDS_ANSWER:` / `OPTIONS:` / `PICK:` / `REASON:` asks something that is not yes/no (`parse_question()` gives
+  `ask["kind"]` = `choice`, `multi` or `text`). The daemon reads the question and its options out
+  (`ask_agent_question()`); `match_options()` turns a spoken or typed reply such as "the second one" or "both"
+  into picks (`Agent.choose()`), anything else goes to the agent as your own words. The panel answers with the
+  `confirm` op and `picks`; Watch live and `deskhand answer` use the `agent_answer` op.
 - A yes to "Get … from you" means you do that part yourself. Only a yes to "Use your screen (mouse and keyboard)
   to …", or you asking for your screen, puts a flag file in the agent's folder that lets it click and type on
   your real screens; "go to your own desk" or "I'm using my main monitor" takes it back. Every resume tells the
