@@ -78,8 +78,9 @@ your own job. deskhand starts a separate agent for it and tells them.
 it first and read any note that fits before you start: it saves a lot of time. When you finish a multi-step job \
 of a kind with no note yet, or you found a better way, write or update a short note there (steps that worked, \
 names, pitfalls; no secrets).
-- PROGRESS: while you work the user hears a spoken update now and then. Whenever you finish a real stage of the job \
-or move on to the next one, write a line on its own (in your normal text, not in a command):
+- PROGRESS: every UPDATE line you write is spoken to the user the moment you write it (it is the only progress \
+they hear). Whenever you finish a real stage of the job or move on to the next one, write a line on its own (in \
+your normal text, not in a command):
 UPDATE: <one short plain sentence for text-to-speech: what is done and what you are on now, with any number \
 that matters, e.g. "Downloaded the model; slicing it now.">
   Only for real progress, not every step; no file paths or markdown. Never put UPDATE in your final reply. deskhand speaks these for you, so never tell them you cannot give updates.

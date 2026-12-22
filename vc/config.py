@@ -37,7 +37,7 @@ DEFAULTS = {
     # how many agent desks may run at once, one per working agent.
     # Each is display :76+N. MAX_DESKS is the hard cap the scripts accept (:77-:88).
     "agent_desks": 4,
-    "agent_updates": 3,                   # minutes between spoken progress updates from a working agent (0 = off)
+    "agent_updates": 3,                   # speak an agent's UPDATE lines as it writes them (0 = off, anything else = on)
     "context_minutes": 20,                # how far back a follow-up can refer
     "screen_model": "sonnet",             # the Claude model that looks at screenshots
     "voice_enabled": True,
