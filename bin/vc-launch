@@ -1,0 +1,6 @@
+#!/bin/sh
+# Start an app so it outlives voice-control and the agent that started it: its own systemd scope (a daemon
+# restart stops the voice-control service's whole cgroup) and its own session (stopping an agent kills its
+# process group). Usage: vc-launch steam   |   vc-launch obs --startrecording
+[ $# -gt 0 ] || { echo "usage: vc-launch <command> [args…]" >&2; exit 2; }
+exec systemd-run --user --scope --quiet --collect --slice=app.slice -- setsid -f "$@" >/dev/null 2>&1 </dev/null

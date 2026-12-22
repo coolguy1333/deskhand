@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+"""Stand-in for ydotool that hotscribe types through (HOTSCRIBE_TYPE_CMD points here).
+
+Every piece of dictated text is shown to the voice-control daemon first. It answers "type" (normal
+dictation: handed to the real ydotool unchanged) or "swallow" (it is part of a spoken command).
+If the daemon is not running or slow, the text is typed as usual, so dictation can never break.
+"""
+import json
+import os
+import socket
+import sys
+
+REAL = "/usr/bin/ydotool"
+args = sys.argv[1:]
+if len(args) >= 2 and args[0] == "type":
+    text = args[-1]
+    sock = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control", "daemon.sock")
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.4)
+        s.connect(sock)
+        s.sendall(json.dumps({"op": "chunk", "text": text}).encode() + b"\n")
+        buf = b""
+        while b"\n" not in buf:
+            part = s.recv(4096)
+            if not part:
+                break
+            buf += part
+        s.close()
+        reply = json.loads(buf.split(b"\n")[0])
+        if reply.get("action") == "swallow":
+            sys.exit(0)
+        if reply.get("text"):
+            args = args[:-1] + [reply["text"]]
+    except (OSError, ValueError):
+        pass
+dry = os.environ.get("VC_SHIM_DRYRUN")        # tests: write what would be typed to a file instead
+if dry and args and args[0] == "type":
+    with open(dry, "a") as f:
+        f.write(args[-1] + "\n")
+    sys.exit(0)
+os.execv(REAL, [REAL] + args)

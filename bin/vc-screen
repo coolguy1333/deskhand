@@ -1,0 +1,620 @@
+#!/usr/bin/python3
+"""vc-screen: see the screens and work the mouse and keyboard, for the voice assistant and its agents.
+
+  vc-screen screens                       list the screens and the size of their pictures
+  vc-screen shot [left|main|touch|all]    save a picture of each screen, print the file paths
+  vc-screen shot main --box X Y W H       a sharp close-up of part of a screen (to read small text)
+  vc-screen pos                           where the mouse pointer is
+  vc-screen move  <screen> X Y            move the pointer
+  vc-screen click <screen> X Y [--right|--middle|--double]
+  vc-screen drag  <screen> X1 Y1 X2 Y2
+  vc-screen scroll <screen> X Y <clicks>  positive = down, negative = up
+  vc-screen type "some text"              type into the window you last clicked in (also when the user has
+                                          clicked somewhere else since: they keep their window, nothing they
+                                          types is lost or lands in yours). key works the same way.
+  vc-screen key ctrl+s                    press a key or combination (enter, esc, tab, alt+f4, super, ...)
+  vc-screen wait 1.5                      wait (only for slow things like a page load; see below)
+  vc-screen do click main 300 200 , key ctrl+l , type "example.com" , key enter
+                                          several actions in one go, separated by " , " (fastest)
+  vc-screen windows                       open windows: title, app, screen and position
+
+FAST USE: every action (click, drag, scroll, type, key, do) waits by itself until the screen has stopped changing
+and then saves and prints a fresh picture of the screen it acted on. So do NOT add `sleep` or a separate `shot`
+after an action: run the action, then Read the picture it printed. Add --no-shot to skip the picture.
+
+The assistant has its own orange pointer. click, drag and scroll show it, borrow the real pointer for a moment
+and put it straight back where it was. `move` leaves the real pointer there (for things that need hovering).
+shot shows it in the middle of the screen it looks at, labelled "Looking", so the user can see the assistant is looking.
+It is excluded from screen capture: it is never in the pictures, so ignore nothing on its account.
+When the user is connected from another device there is one screen, called remote; any screen name then means that one.
+
+X and Y are always pixels in the picture that `shot` saved for that screen (not a close-up), so what is seen in
+the picture is where the click lands. Pictures go to $VC_SCREEN_DIR or the runtime directory.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from vc import borrow  # noqa: E402  act in the agent's window without taking theirs away
+from vc import config  # noqa: E402
+
+# the window this agent last worked in: typing and keys go THERE, never to wherever the user has clicked since
+TARGET = os.path.join(os.path.dirname(os.environ["VC_SCREEN_DIR"]) if os.environ.get("VC_SCREEN_DIR")
+                      else borrow.RUN, "screen-target")
+
+
+def load_target():
+    try:
+        return open(TARGET).read().strip() or None
+    except OSError:
+        return None
+
+NAMES = config.screen_names()          # {output: left | main | touch} from the settings (or detected)
+LONG_SIDE = 1600                       # pictures are scaled so the long side is this many pixels
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+OUT = os.environ.get("VC_SCREEN_DIR") or os.path.join(RUN, "screen")
+
+
+def die(msg):
+    print(f"vc-screen: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def screens():
+    """-> {name: {x, y, w, h (desktop units), f (picture pixels per desktop unit), pw, ph}}"""
+    r = subprocess.run(["kscreen-doctor", "-j"], capture_output=True, text=True, timeout=8)
+    out = {}
+    for o in json.loads(r.stdout)["outputs"]:
+        if not o.get("enabled"):
+            continue
+        w, h = o["size"]["width"] / o["scale"], o["size"]["height"] / o["scale"]
+        f = min(1.0, LONG_SIDE / max(w, h))
+        name = NAMES.get(o["name"]) or ("remote" if o["name"].lower().startswith("virtual") else o["name"].lower())
+        out[name] = {
+            "output": o["name"], "x": o["pos"]["x"], "y": o["pos"]["y"], "w": round(w), "h": round(h), "f": f,
+            "pw": round(w * f), "ph": round(h * f)}
+    if out:                             # KWin's desktop always starts at 0,0, whatever the saved layout says
+        x0, y0 = min(s["x"] for s in out.values()), min(s["y"] for s in out.values())
+        for s in out.values():
+            s["x"], s["y"] = s["x"] - x0, s["y"] - y0
+    return out
+
+
+def kwin(js):
+    os.makedirs(RUN, exist_ok=True)
+    path = os.path.join(RUN, f"scr-{time.time_ns()}.js")
+    name = "vcs" + str(time.time_ns())
+    with open(path, "w") as f:
+        f.write("function out(s) { print('VCSC:%s:' + s); }\n" % name + js + "\nout('__end');\n")
+    since = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        sid = subprocess.run(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", path, name],
+                             capture_output=True, text=True, timeout=8).stdout.strip()
+        subprocess.run(["qdbus6", "org.kde.KWin", f"/Scripting/Script{sid}", "org.kde.kwin.Script.run"],
+                       capture_output=True, timeout=8)
+        tag, rows = f"VCSC:{name}:", []
+        for _ in range(25):                 # the script's last line is a marker: stop as soon as it shows up
+            time.sleep(0.04)
+            j = subprocess.run(["journalctl", "--user", "-t", "kwin_wayland", "--since", since, "-o", "cat",
+                                "--no-pager"], capture_output=True, text=True, timeout=8)
+            rows = [l.split(tag, 1)[1] for l in j.stdout.splitlines() if tag in l]
+            if rows and rows[-1] == "__end":
+                break
+        subprocess.Popen(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", name],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return [r for r in rows if r != "__end"]
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def pick(scr, name):
+    """The screen called name; when there is only one screen, that one whatever it was called."""
+    if name in scr:
+        return name
+    if len(scr) == 1:
+        return next(iter(scr))
+    die(f"no screen called {name}; there are: {', '.join(scr)}")
+
+
+def ghost(scr, gx=None, gy=None, click=False, label=""):
+    """Show the assistant's own orange pointer at a desktop position (starts vc-cursor when needed).
+    With no position: only change its label, where it already is."""
+    import socket
+    if blanked():
+        return
+    if gx is None:
+        if not os.path.exists(os.path.join(RUN, "cursor.sock")):
+            return
+        msg = json.dumps({"label": label}).encode()
+    else:
+        n = which_screen(scr, gx, gy)
+        if not n:
+            return
+        s = scr[n]
+        msg = json.dumps({"output": s["output"], "x": gx - s["x"], "y": gy - s["y"], "click": int(click),
+                          "label": label}).encode()
+    path = os.path.join(RUN, "cursor.sock")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        for attempt in range(25):
+            try:
+                sock.sendto(msg, path)
+                return
+            except OSError:
+                if gx is None:
+                    return
+                if attempt == 0:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+                    subprocess.Popen([os.path.join(os.path.dirname(os.path.abspath(__file__)), "vc-cursor")],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+                time.sleep(0.12)
+    finally:
+        sock.close()
+
+
+_blanked = None
+
+
+def blanked():
+    """The user's screens are blanked ("blank my screens", usually for the night): never light them up."""
+    global _blanked
+    if _blanked is None:
+        _blanked = config.blanked()
+    return _blanked
+
+
+def middle(scr, name=None):
+    """Desktop position of the middle of a screen: the one named, else main, else the first."""
+    n = name if name in scr else "main" if "main" in scr else next(iter(scr))
+    s = scr[n]
+    return s["x"] + s["w"] // 2, s["y"] + s["h"] // 2
+
+
+def which_screen(scr, gx, gy):
+    for n, s in scr.items():
+        if s["x"] <= gx < s["x"] + s["w"] and s["y"] <= gy < s["y"] + s["h"]:
+            return n
+    return None
+
+
+def to_global(scr, name, x, y):
+    s = scr[pick(scr, name)]
+    x, y = float(x), float(y)
+    if not (0 <= x <= s["pw"] and 0 <= y <= s["ph"]):
+        die(f"{x:g},{y:g} is outside the {name} picture ({s['pw']}x{s['ph']})")
+    return (round(s["x"] + min(x / s["f"], s["w"] - 1)), round(s["y"] + min(y / s["f"], s["h"] - 1)))
+
+
+class Pointer:
+    """A virtual absolute pointer + keyboard. KWin maps its range onto the whole desktop, so a position is exact."""
+
+    def __init__(self, scr):
+        from evdev import AbsInfo, UInput, ecodes as e
+        self.e = e
+        self.X0 = min(s["x"] for s in scr.values())
+        self.Y0 = min(s["y"] for s in scr.values())
+        self.W = max(s["x"] + s["w"] for s in scr.values()) - self.X0
+        self.H = max(s["y"] + s["h"] for s in scr.values()) - self.Y0
+        keys = [c for n, c in e.ecodes.items() if n.startswith("KEY_") and isinstance(c, int) and c < 249]
+        cap = {e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE] + keys,
+               e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, self.W - 1, 0, 0, 0)), (e.ABS_Y, AbsInfo(0, 0, self.H - 1, 0, 0, 0))],
+               e.EV_REL: [e.REL_WHEEL, e.REL_HWHEEL]}
+        try:
+            self.ui = UInput(cap, name="voice-control pointer", vendor=0x1209, product=0x5643)
+        except OSError as err:
+            die(f"cannot create the virtual pointer ({err})")
+        time.sleep(float(os.environ.get("VC_DEV_WAIT", "0.3")))   # KWin needs a moment to notice the new device
+
+    def move(self, gx, gy, steps=1):
+        e = self.e
+        self.ui.write(e.EV_ABS, e.ABS_X, int(gx - self.X0))
+        self.ui.write(e.EV_ABS, e.ABS_Y, int(gy - self.Y0))
+        self.ui.syn()
+        time.sleep(0.06)
+
+    def glide(self, x0, y0, x1, y1, n=12):
+        for i in range(1, n + 1):
+            self.move(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)
+
+    def button(self, code, down):
+        self.ui.write(self.e.EV_KEY, code, 1 if down else 0)
+        self.ui.syn()
+        time.sleep(0.05)
+
+    def click(self, code, times=1):
+        for _ in range(times):
+            self.button(code, True)
+            self.button(code, False)
+            time.sleep(0.07)
+
+    def wheel(self, clicks):
+        for _ in range(abs(clicks)):
+            self.ui.write(self.e.EV_REL, self.e.REL_WHEEL, -1 if clicks > 0 else 1)
+            self.ui.syn()
+            time.sleep(0.03)
+
+    def combo(self, text):
+        e = self.e
+        alias = {"ctrl": "LEFTCTRL", "control": "LEFTCTRL", "shift": "LEFTSHIFT", "alt": "LEFTALT", "super": "LEFTMETA",
+                 "meta": "LEFTMETA", "win": "LEFTMETA", "esc": "ESC", "escape": "ESC", "return": "ENTER", "del": "DELETE",
+                 "pgup": "PAGEUP", "pgdn": "PAGEDOWN", "pagedown": "PAGEDOWN", "pageup": "PAGEUP", "ins": "INSERT",
+                 "space": "SPACE", "backspace": "BACKSPACE", "plus": "KPPLUS", "-": "MINUS", "=": "EQUAL", ",": "COMMA",
+                 ".": "DOT", "/": "SLASH", ";": "SEMICOLON", "'": "APOSTROPHE", "[": "LEFTBRACE", "]": "RIGHTBRACE",
+                 "\\": "BACKSLASH", "`": "GRAVE", "print": "SYSRQ"}
+        codes = []
+        for part in [p for p in text.lower().replace(" ", "").split("+") if p]:
+            name = "KEY_" + alias.get(part, part).upper()
+            if name not in e.ecodes:
+                die(f"I don't know the key '{part}'")
+            codes.append(e.ecodes[name])
+        for c in codes:
+            self.button(c, True)
+        for c in reversed(codes):
+            self.button(c, False)
+
+    def close(self):
+        time.sleep(0.15)
+        self.ui.close()
+
+
+def cursor():
+    r = kwin('out(workspace.cursorPos.x + "," + workspace.cursorPos.y);')
+    if not r:
+        die("could not read the pointer position")
+    return [float(v) for v in r[-1].split(",")]
+
+
+def unblank_pictures():
+    """Screens blanked for the night (the blank units: black fullscreen windows): take those
+    windows out of screen captures (KWin excludeFromCapture, like vc-cursor) so a look still sees what is under
+    them, e.g. the sleep-after-upload check. The screens themselves stay black."""
+    pids = []
+    for unit in config.blank_units():
+        r = subprocess.run(["systemctl", "--user", "show", unit, "-p", "ControlGroup", "--value"],
+                           capture_output=True, text=True, timeout=5)
+        cg = r.stdout.strip()
+        if not cg:
+            continue
+        try:
+            with open(f"/sys/fs/cgroup{cg}/cgroup.procs") as f:
+                pids += [int(x) for x in f.read().split()]
+        except (OSError, ValueError):
+            pass
+    if pids:
+        kwin("const p = %s; for (const w of workspace.stackingOrder) if (p.includes(w.pid)) w.excludeFromCapture = true;"
+             % json.dumps(pids))
+        time.sleep(0.1)
+
+
+def capture():
+    from PySide6.QtGui import QImage
+    if blanked():
+        unblank_pictures()
+    os.makedirs(OUT, exist_ok=True)
+    full = os.path.join(OUT, f"desktop-{os.getpid()}.png")
+    for _ in range(3):
+        r = subprocess.run(["spectacle", "-b", "-n", "-f", "-o", full], capture_output=True, text=True, timeout=20)
+        img = QImage(full)
+        if not img.isNull():
+            break
+        time.sleep(0.15)
+    try:
+        os.unlink(full)
+    except OSError:
+        pass
+    if img.isNull():
+        die("the screenshot failed: " + (r.stderr.strip()[-200:] or "no picture"))
+    return img
+
+
+def crop(scr, img, n):
+    from PySide6.QtCore import QRect
+    W = max(s["x"] + s["w"] for s in scr.values())
+    k = img.width() / W                 # picture pixels per desktop unit in the full capture
+    s = scr[n]
+    return img.copy(QRect(round(s["x"] * k), round(s["y"] * k), round(s["w"] * k), round(s["h"] * k))), k
+
+
+def settled(scr, names, limit=2.0):
+    """Capture until two pictures in a row are (almost) the same: the screen has finished reacting. A blinking
+    cursor or a small spinner does not count as change. Gives up waiting after `limit` seconds."""
+    import numpy as np
+    from PySide6.QtGui import QImage
+    t0, prev, img = time.time(), None, None
+    while True:
+        img = capture()
+        now = []
+        for n in names:
+            small = crop(scr, img, n)[0].scaledToWidth(320).convertToFormat(QImage.Format_RGB32)
+            now.append(np.frombuffer(bytes(small.constBits()), dtype=np.uint8).astype(np.int16))
+        if prev is not None and all(a.shape == b.shape and (np.abs(a - b) > 24).mean() < 0.004
+                                    for a, b in zip(now, prev)):
+            return img
+        if time.time() - t0 > limit:
+            return img
+        prev = now
+        time.sleep(0.12)
+
+
+def save(scr, img, names, box=None, note=""):
+    from PySide6.QtCore import QRect, Qt
+    for n in names:
+        s = scr[n]
+        part, k = crop(scr, img, n)
+        if box:
+            bx, by, bw, bh = [float(v) / s["f"] * k for v in box]
+            part = part.copy(QRect(round(bx), round(by), round(bw), round(bh)))
+            if max(part.width(), part.height()) > 2000:
+                part = part.scaled(2000, 2000, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            path = os.path.join(OUT, f"{n}-closeup.png")
+            part.save(path)
+            print(f"{path}  close-up of {n} at {box[0]},{box[1]} size {box[2]}x{box[3]} (do not click using this "
+                  f"picture's coordinates)")
+        else:
+            part = part.scaled(s["pw"], s["ph"], Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            path = os.path.join(OUT, f"{n}.png")
+            part.save(path)
+            print(f"{path}  screen '{n}' {s['pw']}x{s['ph']}{note}")
+
+
+def shot(scr, which, box=None):
+    names = list(scr) if which == "all" else [pick(scr, which)]
+    # show the user the assistant is looking: the orange pointer in the middle of the screen (main when it is all of
+    # them); it is excluded from capture, so it is not in the picture
+    gx, gy = middle(scr, names[0] if len(names) == 1 else None)
+    ghost(scr, gx, gy, label="Looking")
+    time.sleep(0.05)
+    save(scr, capture(), names, box)
+
+
+class Session:
+    """One run of actions: one virtual device, the user's pointer read once and handed back at the end."""
+
+    def __init__(self, scr):
+        self.scr, self.p, self.home, self.touched, self.parked = scr, None, None, [], False
+        self.bor = None
+
+    def begin(self, cmd):
+        """Hold the user's keyboard and mouse for this burst; keys and typing go to the agent's window."""
+        if self.bor is None and os.environ.get("VC_SCREEN_DIR"):
+            # an agent: only when the user asked for their screen for this job (12-18: it took their pointer and focus)
+            work = os.path.dirname(os.path.abspath(os.environ["VC_SCREEN_DIR"]))
+            if not os.path.exists(os.path.join(work, "user-screen-ok")):
+                self.refused = True
+                die("The user did not ask you to use their screen, so you may not click or type on it: NOTHING was done. "
+                    "Work on your own desk, in parallel with them: `vc-desk bring` lists their windows and Firefox "
+                    "tabs, `vc-desk bring <words from the title>` opens that page on your desk (signed in like theirs), "
+                    "`vc-desk return` gives the result back when you are done; for an app, `vc-desk run <app>`. "
+                    "If it truly can only be done on their screen, ask: NEEDS_PERMISSION: Use your screen (mouse and "
+                    "keyboard) to <what>. Looking (vc-screen shot) is fine any time.")
+        if self.bor is None:
+            self.bor = borrow.Borrow(target=load_target() if cmd in ("key", "type") else None)
+            self.bor.__enter__()
+
+    def end(self):
+        """Give the user back their window and replay what they pressed meanwhile; remember the agent's window."""
+        if self.bor is None:
+            return
+        b, self.bor = self.bor, None
+        try:
+            b.__exit__(None, None, None)
+        finally:
+            if b.after and b.after.get("id"):
+                try:
+                    with open(TARGET, "w") as f:
+                        f.write(b.after["id"])
+                except OSError:
+                    pass
+
+    def pointer(self):
+        if self.p is None:
+            self.p = Pointer(self.scr)
+        return self.p
+
+    def remember(self):
+        if self.home is None:
+            self.home = cursor()            # where their own pointer is, to put it back afterwards
+
+    def run(self, cmd, a, flags):
+        scr = self.scr
+        if cmd == "wait":
+            self.end()                       # never hold their input through a wait
+        else:
+            self.begin(cmd)
+        if cmd in ("move", "click", "drag", "scroll"):
+            need = {"move": 3, "click": 3, "drag": 5, "scroll": 4}[cmd]
+            if len(a) < need:
+                die(f"{cmd} needs: <screen> " + {"move": "X Y", "click": "X Y", "drag": "X1 Y1 X2 Y2",
+                                                 "scroll": "X Y <clicks>"}[cmd])
+            gx, gy = to_global(scr, a[0], a[1], a[2])
+            name = pick(scr, a[0])
+            if name not in self.touched:
+                self.touched.append(name)
+            doing = {"move": "Moving", "drag": "Dragging", "scroll": "Scrolling",
+                     "click": "Right-clicking" if "--right" in flags else
+                     "Double-clicking" if "--double" in flags else "Clicking"}[cmd]
+            ghost(scr, gx, gy, label=doing)     # the orange pointer goes first, so it is clear who is acting
+            self.last = (gx, gy)
+            first = self.p is None
+            p = self.pointer()
+            e = p.e
+            self.remember()
+            if not first:
+                time.sleep(0.12)
+            p.move(gx, gy)
+            self.parked = cmd == "move"
+            if cmd == "click":
+                code = e.BTN_RIGHT if "--right" in flags else e.BTN_MIDDLE if "--middle" in flags else e.BTN_LEFT
+                ghost(scr, gx, gy, click=True, label=doing)
+                p.click(code, 2 if "--double" in flags else 1)
+            elif cmd == "drag":
+                tx, ty = to_global(scr, a[0], a[3], a[4])
+                p.button(e.BTN_LEFT, True)
+                time.sleep(0.15)
+                ghost(scr, tx, ty, label=doing)
+                p.glide(gx, gy, tx, ty, 20)
+                time.sleep(0.15)
+                p.button(e.BTN_LEFT, False)
+                self.last = (tx, ty)
+            elif cmd == "scroll":
+                p.wheel(int(float(a[3])))
+                time.sleep(0.05)
+        elif cmd == "key":
+            if not a:
+                die("key needs a key or combination, e.g. ctrl+s")
+            self.show_here("Pressing " + " ".join(a)[:20])
+            p = self.pointer()
+            for combo in a:
+                p.combo(combo)
+                time.sleep(0.06)
+        elif cmd == "type":
+            text = " ".join(a)
+            if not text:
+                die("type needs some text")
+            self.show_here("Typing")
+            subprocess.run(["/usr/bin/ydotool", "type", "--key-delay", "2", "--escape=0", "--", text], timeout=120)
+        elif cmd == "wait":
+            time.sleep(min(30.0, float(a[0]) if a else 1.0))
+        else:
+            die(f"'{cmd}' cannot be used here; actions are click, move, drag, scroll, key, type, wait")
+
+    def show_here(self, label):
+        """The orange pointer with a label: where it last acted, or in the middle of the screen it last used."""
+        if getattr(self, "last", None) is None:
+            try:
+                n = open(os.path.join(RUN, "last-screen")).read().strip()
+            except OSError:
+                n = None
+            self.last = middle(self.scr, n)
+        ghost(self.scr, *self.last, label=label)
+
+    def finish(self, picture=True):
+        if getattr(self, "refused", False):
+            return                              # nothing was done: no "ok", no picture
+        if self.p is not None:
+            if self.home and not self.parked:
+                self.p.move(*self.home)         # hand their pointer back
+            self.p.close()
+        # the picture of the result is taken while the agent's window still has focus (their window going back on
+        # top could hide it), then they get everything back
+        try:
+            self._finish(picture)
+        finally:
+            self.end()
+
+    def _finish(self, picture):
+        last_file = os.path.join(RUN, "last-screen")
+        names = [n for n in self.touched if n in self.scr]
+        if names:
+            try:
+                with open(last_file, "w") as f:
+                    f.write(names[-1])
+            except OSError:
+                pass
+        else:                                   # only keys or typing: the screen the pointer last worked on
+            try:
+                n = open(last_file).read().strip()
+                names = [n] if n in self.scr else list(self.scr)
+            except OSError:
+                names = list(self.scr)
+        print("ok")
+        if picture:
+            if getattr(self, "last", None):
+                ghost(self.scr, *self.last, label="Looking")   # stays where it acted (excluded from capture)
+            else:
+                ghost(self.scr, *middle(self.scr, names[0]), label="Looking")
+            save(self.scr, settled(self.scr, names, 1.2), names, note="  (after the action, once the screen settled)")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    cmd, a = a[0], a[1:]
+    no_shot = "--no-shot" in a
+    a = [x for x in a if x != "--no-shot"]
+    scr = screens()
+    if cmd == "do":
+        parts, cur = [], []
+        for x in a:
+            if x == ",":
+                parts.append(cur)
+                cur = []
+            elif x.endswith(",") and len(x) > 1 and not cur[:1] == ["type"]:
+                parts.append(cur + [x[:-1]])
+                cur = []
+            else:
+                cur.append(x)
+        parts = [p for p in parts + [cur] if p]
+        if not parts:
+            die('do needs actions, e.g. do click main 300 200 , type "hello" , key enter')
+        ses = Session(scr)
+        try:
+            for part in parts:
+                fl = {x for x in part[1:] if x.startswith("--")} if part[0] != "type" else set()
+                args = [x for x in part[1:] if part[0] == "type" or not (
+                    x.startswith("--") and not x.lstrip("-").replace(".", "").isdigit())]
+                ses.run(part[0], args, fl)
+                time.sleep(0.08)
+        finally:
+            ses.finish(not no_shot)
+        return
+    flags = {x for x in a if x.startswith("--") and x != "--box"}
+    box = None
+    if "--box" in a:
+        i = a.index("--box")
+        box, a = a[i + 1:i + 5], a[:i] + a[i + 5:]
+        if len(box) != 4:
+            die("--box needs X Y W H")
+    if cmd != "type":
+        a = [x for x in a if not (x.startswith("--") and not x.lstrip("-").replace(".", "").isdigit())]
+    if cmd == "screens":
+        for n, s in scr.items():
+            print(f"{n}: picture {s['pw']}x{s['ph']} ({s['output']})")
+    elif cmd == "shot":
+        shot(scr, a[0] if a else "all", box)
+    elif cmd == "pos":
+        gx, gy = cursor()
+        n = which_screen(scr, gx, gy)
+        if n:
+            s = scr[n]
+            print(f"{n} {round((gx - s['x']) * s['f'])} {round((gy - s['y']) * s['f'])}")
+        else:
+            print("off-screen")
+    elif cmd == "windows":
+        rows = kwin('for (const w of workspace.stackingOrder) { if (w.normalWindow && !w.minimized && w.layer <= 6) '
+                    'out(JSON.stringify({t: w.caption, app: w.resourceClass, x: w.frameGeometry.x, y: w.frameGeometry.y, '
+                    'w: w.frameGeometry.width, h: w.frameGeometry.height, active: w.active})); }')
+        for row in rows:
+            w = json.loads(row)
+            n = which_screen(scr, w["x"] + w["w"] / 2, w["y"] + w["h"] / 2)
+            if not n:
+                continue
+            s = scr[n]
+            print(f"{'*' if w['active'] else ' '} [{w['app']}] {w['t'][:70]} — {n} at "
+                  f"{round((w['x'] - s['x']) * s['f'])},{round((w['y'] - s['y']) * s['f'])} size "
+                  f"{round(w['w'] * s['f'])}x{round(w['h'] * s['f'])}")
+        print("(* = has keyboard focus; later lines are on top)")
+    elif cmd in ("move", "click", "drag", "scroll", "key", "type", "wait"):
+        ses = Session(scr)
+        try:
+            ses.run(cmd, a, flags)
+        finally:
+            ses.finish(not no_shot and cmd not in ("move", "wait"))
+    else:
+        die(f"unknown command {cmd}; run vc-screen help")
+
+
+if __name__ == "__main__":
+    main()

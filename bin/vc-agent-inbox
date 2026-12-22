@@ -1,0 +1,12 @@
+#!/bin/bash
+# PostToolUse hook for voice-control agents: hands the agent anything the user said to it while it works.
+# voice-control appends the user's words to $VC_AGENT_INBOX; this delivers them once, as context after a tool call.
+f="${VC_AGENT_INBOX:-}"
+[ -n "$f" ] && [ -s "$f" ] || exit 0
+t="$f.$$"
+mv -f "$f" "$t" 2>/dev/null || exit 0      # atomic: words added after this land in a new inbox file
+msg=$(cat "$t"); rm -f "$t"
+[ -n "$msg" ] || exit 0
+exec python3 -c 'import json,sys
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+      "additionalContext": "MESSAGE FROM THE USER (sent while you work): " + sys.argv[1]}}))' "$msg"

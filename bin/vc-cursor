@@ -1,0 +1,256 @@
+#!/usr/bin/python3
+"""vc-cursor: the assistant's own orange pointer, drawn over everything, only while it is working.
+
+Started by vc-screen when needed. It listens on $XDG_RUNTIME_DIR/voice-control/cursor.sock for JSON lines:
+  {"output": "DP-1", "x": 100, "y": 200}            glide there (desktop units inside that screen)
+  {"output": "DP-1", "x": 100, "y": 200, "click": 1} same, then a click ripple
+  "label": "Clicking"                               optional small tag next to the pointer
+  {"label": "Typing"}                               just change the tag where the pointer already is
+It fades out a few seconds after the last message and the program exits after a minute of nothing.
+Clicks pass straight through it; it never takes focus. A small KWin script marks its windows "exclude from capture",
+so the user sees it while the assistant looks, but it is never in the assistant's own pictures (or anyone's screenshots).
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+from PySide6.QtCore import QByteArray, QSocketNotifier, QTimer, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+SOCK = os.path.join(RUN, "cursor.sock")
+FADE_AFTER = 4.0          # seconds without a message before the pointer fades
+QUIT_AFTER = 60.0
+SCRIPT = "vc-cursor-exclude"
+
+# every window of this process, also ones made later (a window is re-made each time it is shown again)
+EXCLUDE_JS = """
+function vcx(w) { if (w && w.pid == %d) w.excludeFromCapture = true; }
+workspace.windowAdded.connect(vcx);
+for (const w of workspace.stackingOrder) vcx(w);
+"""
+
+
+def qdbus(*args):
+    try:
+        return subprocess.run(["qdbus6", "org.kde.KWin", *args], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def exclude_from_capture(on):
+    """Load (on) or unload (off) the KWin script that keeps this pointer out of screenshots."""
+    qdbus("/Scripting", "org.kde.kwin.Scripting.unloadScript", SCRIPT)     # a leftover from a crashed run
+    if not on:
+        return
+    path = os.path.join(RUN, SCRIPT + ".js")
+    with open(path, "w") as f:
+        f.write(EXCLUDE_JS % os.getpid())
+    sid = qdbus("/Scripting", "org.kde.kwin.Scripting.loadScript", path, SCRIPT)
+    if sid.lstrip("-").isdigit() and int(sid) >= 0:
+        qdbus(f"/Scripting/Script{sid}", "org.kde.kwin.Script.run")
+    else:
+        print("vc-cursor: could not load the exclude-from-capture script", file=sys.stderr)
+
+QML = b"""
+import QtQuick
+import QtQuick.Window
+import org.kde.layershell as LS
+
+Window {
+    id: w
+    color: "transparent"
+    flags: Qt.FramelessWindowHint | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
+    LS.Window.layer: LS.Window.LayerOverlay
+    LS.Window.anchors: LS.Window.AnchorTop | LS.Window.AnchorBottom | LS.Window.AnchorLeft | LS.Window.AnchorRight
+    LS.Window.keyboardInteractivity: LS.Window.KeyboardInteractivityNone
+    LS.Window.exclusionZone: -1
+    LS.Window.scope: "voice-control-cursor"
+
+    property real cx: 0
+    property real cy: 0
+    property bool shown: false
+    property bool smooth: true
+    property string label: ""
+    function ripple() { rip.restart() }
+
+    Item {
+        id: cur
+        x: w.cx; y: w.cy
+        opacity: w.shown ? 1 : 0
+        Behavior on x { enabled: w.smooth; NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        Behavior on y { enabled: w.smooth; NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 250 } }
+
+        Rectangle {
+            id: ring
+            width: 20; height: 20; radius: width / 2
+            x: -width / 2; y: -height / 2
+            color: "transparent"; border.color: "#D97757"; border.width: 3; opacity: 0
+            ParallelAnimation {
+                id: rip
+                NumberAnimation { target: ring; property: "width"; from: 10; to: 64; duration: 450 }
+                NumberAnimation { target: ring; property: "height"; from: 10; to: 64; duration: 450 }
+                NumberAnimation { target: ring; property: "opacity"; from: 1; to: 0; duration: 450 }
+            }
+        }
+        Rectangle {                       // soft glow under the pointer
+            width: 46; height: 46; radius: 23; x: -14; y: -12
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#55D97757" }
+                GradientStop { position: 1.0; color: "#00D97757" }
+            }
+            SequentialAnimation on opacity {
+                loops: Animation.Infinite
+                NumberAnimation { from: 0.45; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
+                NumberAnimation { from: 1.0; to: 0.45; duration: 900; easing.type: Easing.InOutSine }
+            }
+        }
+        Rectangle {                       // what it is doing: Moving, Clicking, ...
+            visible: w.label !== ""
+            property bool flip: w.cx + 34 + width > w.width
+            x: flip ? -width - 6 : 26
+            y: w.cy + 60 > w.height ? -height - 4 : 26
+            width: tag.implicitWidth + 18; height: tag.implicitHeight + 8; radius: height / 2
+            color: "#D97757"; border.color: "#ffffff"; border.width: 1.5
+            Text { id: tag; anchors.centerIn: parent; text: w.label; color: "#ffffff"
+                   font.pixelSize: 13; font.weight: Font.DemiBold }
+        }
+        Canvas {
+            width: 34; height: 38
+            onPaint: {
+                var c = getContext("2d");
+                c.clearRect(0, 0, width, height);
+                function arrow() {             // a rounded pointer: tip top-left, soft corners, no tail
+                    c.beginPath();
+                    c.moveTo(4, 3);
+                    c.lineTo(25, 12.5);
+                    c.quadraticCurveTo(28, 14, 25, 15.8);
+                    c.lineTo(17, 19);
+                    c.lineTo(13.2, 27.5);
+                    c.quadraticCurveTo(11.6, 30.4, 10.2, 27.4);
+                    c.lineTo(2.6, 5);
+                    c.quadraticCurveTo(2, 2.2, 4, 3);
+                    c.closePath();
+                }
+                c.lineJoin = "round";
+                c.save(); c.translate(0.6, 1.6); arrow(); c.fillStyle = "rgba(0,0,0,0.35)"; c.fill(); c.restore();
+                arrow(); c.lineWidth = 3.2; c.strokeStyle = "#ffffff"; c.stroke();
+                c.fillStyle = "#D97757"; c.fill();
+            }
+        }
+    }
+}
+"""
+
+
+def main():
+    os.makedirs(RUN, exist_ok=True)
+    exclude_from_capture(True)          # before the socket exists, so no window can be shown without it
+    try:
+        os.unlink(SOCK)
+    except OSError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    srv.bind(SOCK)
+    srv.setblocking(False)
+
+    app = QGuiApplication(sys.argv)
+    app.setDesktopFileName("voice-control-cursor")
+    engine = QQmlEngine()
+    comp = QQmlComponent(engine)
+    comp.setData(QByteArray(QML), QUrl())
+    if comp.isError():
+        print("vc-cursor:", comp.errorString(), file=sys.stderr)
+        return 1
+    wins = {}                       # output name -> window
+    state = {"last": time.time(), "on": None}
+
+    def window(output):
+        if output in wins:
+            return wins[output]
+        scr = next((s for s in app.screens() if s.name() == output), None)
+        if scr is None:
+            return None
+        w = comp.create()
+        if w is None:
+            print("vc-cursor:", comp.errorString(), file=sys.stderr)
+            return None
+        w.setScreen(scr)
+        w.setGeometry(scr.geometry())
+        wins[output] = w
+        return w
+
+    def on_msg():
+        while True:
+            try:
+                data = srv.recv(4096)
+            except OSError:
+                return
+            try:
+                m = json.loads(data)
+            except ValueError:
+                continue
+            state["last"] = time.time()
+            if m.get("hide"):
+                for w in wins.values():
+                    w.setProperty("shown", False)
+                continue
+            if "output" not in m:               # only a new label, where the pointer already is
+                w = wins.get(state["on"])
+                if w is not None and "label" in m:
+                    w.setProperty("label", str(m["label"]))
+                    if not w.isVisible():
+                        w.show()
+                    w.setProperty("shown", True)
+                continue
+            w = window(m.get("output", ""))
+            if w is None:
+                continue
+            w.setProperty("label", str(m.get("label", "")))
+            fresh = state["on"] != m["output"] or not w.property("shown")
+            if state["on"] and state["on"] != m["output"] and state["on"] in wins:
+                wins[state["on"]].setProperty("shown", False)
+            state["on"] = m["output"]
+            w.setProperty("smooth", not fresh)      # appear in place on a new screen, glide otherwise
+            w.setProperty("cx", float(m.get("x", 0)))
+            w.setProperty("cy", float(m.get("y", 0)))
+            if not w.isVisible():
+                w.show()
+            w.setProperty("shown", True)
+            if m.get("click"):
+                w.ripple()
+
+    def tick():
+        idle = time.time() - state["last"]
+        if idle > FADE_AFTER:
+            for w in wins.values():
+                if w.property("shown"):
+                    w.setProperty("shown", False)
+        if idle > FADE_AFTER + 0.6:
+            for w in wins.values():
+                if w.isVisible():
+                    w.hide()
+        if idle > QUIT_AFTER:
+            app.quit()
+
+    note = QSocketNotifier(srv.fileno(), QSocketNotifier.Read)
+    note.activated.connect(lambda *_: on_msg())
+    t = QTimer()
+    t.timeout.connect(tick)
+    t.start(300)
+    app.exec()
+    try:
+        os.unlink(SOCK)
+    except OSError:
+        pass
+    exclude_from_capture(False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

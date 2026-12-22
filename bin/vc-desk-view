@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""vc-desk-view: an agent desk on the user's monitor in a normal, resizable window. The picture is scaled to fit the window,
+with black bars where the shapes differ. The first time it opens in the TOP HALF of their left monitor; after that
+where they last left it (vc-desk remembers the window's place and size). Their mouse and keyboard pass through to the
+desk; Ctrl+V / Shift+Insert type THEIR clipboard's text into the desk (the desk has its own clipboard).
+
+12-20 (the user found the old one far too laggy): it no longer grabs the whole desk 20 times a second on the UI thread.
+A grabber thread asks the desk's X server (DAMAGE extension) to say exactly which rectangles changed, fetches only
+those, at up to MAX_FPS, and the window repaints only that part. Mouse and keys never wait behind a grab.
+
+`vc-desk show` starts it as unit vc-desk-view[-N] and puts it in place; `vc-desk hide` stops it. The desk's own
+Xwayland window stays minimized the whole time.
+
+    VC_DESK=N vc-desk-view
+"""
+import importlib.machinery
+import importlib.util
+import os
+import select
+import sys
+import threading
+import time
+
+from PySide6.QtCore import QObject, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+from PySide6.QtWidgets import QApplication, QWidget
+from Xlib import X, display
+from Xlib.ext import damage, xtest
+
+DESK = max(1, min(12, int(os.environ.get("VC_DESK") or 1)))
+DISPLAY = f":{76 + DESK}"
+VIEW_TITLE = f"Agent desk {DESK}"
+MAX_FPS = 60                # damage-driven: nothing is fetched while the desk is still
+CHECK_EVERY = 3.0           # full-picture safety check (damage should catch everything; this catches the rest)
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+USED = os.path.join(RUN, "desk-used" + ("" if DESK == 1 else f"-{DESK}"))     # the daemon's idle shutdown reads it
+
+_desk = None
+
+
+def desk_module():
+    """vc-desk itself, for typing text (it knows how to borrow keys the layout lacks) and remembering the window."""
+    global _desk
+    if _desk is None:
+        l = importlib.machinery.SourceFileLoader("vc_desk", os.path.join(HERE, "vc-desk"))
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("vc_desk", l))
+        os.environ["VC_DESK"] = str(DESK)
+        l.exec_module(m)
+        _desk = m
+    return _desk
+
+
+class Grabber(QObject):
+    """Own X connection on its own thread: waits for damage, fetches just the changed box, hands it to the window."""
+    patch = Signal(int, int, int, int, int, int, bytes)     # x, y, w, h, desk width, desk height, pixels (BGRX)
+    gone = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.d = display.Display(DISPLAY)       # raises here (not in the thread) if the desk isn't running
+        self.root = self.d.screen().root
+        self.damage = False
+        try:
+            self.d.damage_query_version()
+            self.root.damage_create(damage.DamageReportRawRectangles)
+            self.damage = True
+        except Exception:  # noqa: BLE001  no DAMAGE: fall back to comparing whole pictures
+            pass
+        self.root.change_attributes(event_mask=X.StructureNotifyMask)      # desk resized (activity strip added)
+        self.d.flush()
+        threading.Thread(target=self.run, name="grabber", daemon=True).start()
+
+    def grab(self, x, y, w, h):
+        raw = self.root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
+        self.patch.emit(x, y, w, h, self.fw, self.fh, bytes(raw))
+        return raw
+
+    def run(self):
+        try:
+            g = self.root.get_geometry()
+            self.fw, self.fh = g.width, g.height
+            last_full = self.grab(0, 0, self.fw, self.fh)
+            checked = last_frame = time.monotonic()
+            box = None                          # union of changed rectangles not fetched yet
+            fd = self.d.fileno()
+            gap = 1.0 / MAX_FPS
+            while True:
+                now = time.monotonic()
+                wait = CHECK_EVERY - (now - checked) if box is None else max(0.0, gap - (now - last_frame))
+                if not self.d.pending_events():
+                    select.select([fd], [], [], max(0.0, wait))
+                while self.d.pending_events():
+                    e = self.d.next_event()
+                    if type(e).__name__ == "DamageNotify":    # python-xlib copies the class: no isinstance
+                        a = e.area
+                        r = (a.x, a.y, a.x + a.width, a.y + a.height)
+                        box = r if box is None else (min(box[0], r[0]), min(box[1], r[1]),
+                                                     max(box[2], r[2]), max(box[3], r[3]))
+                    elif e.type == X.ConfigureNotify and (e.width, e.height) != (self.fw, self.fh):
+                        self.fw, self.fh = e.width, e.height
+                        box = (0, 0, self.fw, self.fh)
+                now = time.monotonic()
+                if box is not None and now - last_frame >= gap:
+                    x0, y0 = max(0, box[0]), max(0, box[1])
+                    x1, y1 = min(self.fw, box[2]), min(self.fh, box[3])
+                    box = None
+                    if x1 > x0 and y1 > y0:
+                        self.grab(x0, y0, x1 - x0, y1 - y0)
+                        last_frame = now
+                elif box is None and now - checked >= CHECK_EVERY:
+                    checked = now
+                    g = self.root.get_geometry()
+                    self.fw, self.fh = g.width, g.height
+                    raw = self.root.get_image(0, 0, self.fw, self.fh, X.ZPixmap, 0xffffffff).data
+                    if raw != last_full or not self.damage:
+                        if raw != last_full:
+                            self.patch.emit(0, 0, self.fw, self.fh, self.fw, self.fh, bytes(raw))
+                        last_full = raw
+        except Exception:  # noqa: BLE001  the desk stopped: nothing left to show
+            self.gone.emit()
+
+
+class View(QWidget):
+    BUTTONS = {Qt.LeftButton: 1, Qt.MiddleButton: 2, Qt.RightButton: 3, Qt.BackButton: 8, Qt.ForwardButton: 9}
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(VIEW_TITLE)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMinimumSize(270, 240)
+        self.d = display.Display(DISPLAY)      # input only; the grabber has its own connection
+        sys.path.insert(0, os.path.dirname(HERE))
+        from vc.xkbmods import Mods             # 12-20: Shift/Ctrl/Alt via XKB locks (XTest ones stopped counting)
+        self.mods = Mods(DISPLAY, self.d.get_modifier_mapping())
+        self.mods.clear()
+        self.img = None
+        self.keys, self.buttons = set(), set()
+        self.wheel = [0, 0]
+        self.typer = None
+        self.touched = 0.0
+        self.saved = False
+        self.resize(850, 960)
+        self.grabber = Grabber()
+        self.grabber.patch.connect(self.on_patch, Qt.QueuedConnection)
+        self.grabber.gone.connect(QApplication.quit, Qt.QueuedConnection)
+
+    # ---- the picture
+    def on_patch(self, x, y, w, h, fw, fh, raw):
+        if self.img is None or (self.img.width(), self.img.height()) != (fw, fh):
+            self.img = QImage(fw, fh, QImage.Format_RGB32)
+            self.img.fill(0)
+            x, y, w, h = 0, 0, fw, fh
+            if len(raw) != fw * fh * 4:         # a stale partial patch from before a resize: wait for the full one
+                return
+        part = QImage(raw, w, h, w * 4, QImage.Format_RGB32)
+        p = QPainter(self.img)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.drawImage(x, y, part)
+        p.end()
+        t = self.target()
+        if x == 0 and y == 0 and (w, h) == (fw, fh):
+            self.update()
+            return
+        s = t.width() / fw
+        self.update(QRectF(t.x() + x * s, t.y() + y * s, w * s, h * s).toAlignedRect().adjusted(-2, -2, 2, 2))
+
+    def target(self):
+        """Where the desk's picture sits inside the window: as large as fits, centred, same shape."""
+        if self.img is None:
+            return QRect()
+        iw, ih = self.img.width(), self.img.height()
+        s = min(self.width() / iw, self.height() / ih)
+        w, h = round(iw * s), round(ih * s)
+        return QRect((self.width() - w) // 2, (self.height() - h) // 2, w, h)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.fillRect(ev.rect(), QColor(0, 0, 0))
+        if self.img is not None:
+            t = self.target()
+            if t.size() != self.img.size():
+                p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.drawImage(t, self.img)
+        p.end()
+
+    def resizeEvent(self, ev):
+        self.update()
+        super().resizeEvent(ev)
+
+    # ---- the user's mouse
+    def desk_xy(self, pos):
+        t = self.target()
+        if t.isEmpty():
+            return None
+        x = (pos.x() - t.x()) * self.img.width() / t.width()
+        y = (pos.y() - t.y()) * self.img.height() / t.height()
+        return (max(0, min(self.img.width() - 1, int(x))), max(0, min(self.img.height() - 1, int(y))),
+                0 <= x < self.img.width() and 0 <= y < self.img.height())
+
+    def in_use(self):
+        """The user is using the desk: keep the daemon from closing it as idle."""
+        if time.time() - self.touched > 10:
+            self.touched = time.time()
+            try:
+                with open(USED, "w") as f:
+                    f.write(str(self.touched))
+            except OSError:
+                pass
+
+    def motion(self, pos, clamp=False):
+        self.in_use()
+        xy = self.desk_xy(pos)
+        if not xy or (not xy[2] and not clamp and not self.buttons):
+            return False                    # over a black bar: nothing to point at
+        xtest.fake_input(self.d, X.MotionNotify, x=xy[0], y=xy[1])
+        return True
+
+    def mouseMoveEvent(self, ev):
+        self.motion(ev.position())
+        self.d.flush()
+
+    def mousePressEvent(self, ev):
+        b = self.BUTTONS.get(ev.button())
+        if b and self.motion(ev.position()):
+            xtest.fake_input(self.d, X.ButtonPress, b)
+            self.buttons.add(b)
+            self.d.flush()
+
+    def mouseReleaseEvent(self, ev):
+        b = self.BUTTONS.get(ev.button())
+        if b in self.buttons:
+            self.motion(ev.position(), clamp=True)
+            xtest.fake_input(self.d, X.ButtonRelease, b)
+            self.buttons.discard(b)
+            self.d.flush()
+
+    def mouseDoubleClickEvent(self, ev):    # Qt folds the second press into this; the desk wants a plain press
+        self.mousePressEvent(ev)
+
+    def wheelEvent(self, ev):
+        if not self.motion(ev.position()):
+            return
+        d = ev.angleDelta()
+        for i, (v, up, down) in enumerate(((d.y(), 4, 5), (d.x(), 6, 7))):
+            self.wheel[i] += v
+            while abs(self.wheel[i]) >= 120:
+                b = up if self.wheel[i] > 0 else down
+                xtest.fake_input(self.d, X.ButtonPress, b)
+                xtest.fake_input(self.d, X.ButtonRelease, b)
+                self.wheel[i] -= 120 if self.wheel[i] > 0 else -120
+        self.d.flush()
+
+    # ---- the user's keyboard: on Wayland Qt's native scan code is the XKB keycode, the same numbers the desk uses
+    def keyPressEvent(self, ev):
+        mods = ev.modifiers() & ~Qt.KeypadModifier
+        if (ev.key() == Qt.Key_V and mods == Qt.ControlModifier) or \
+                (ev.key() == Qt.Key_Insert and mods == Qt.ShiftModifier):
+            if self.paste():
+                return
+        self.in_use()
+        code = ev.nativeScanCode()
+        if code:
+            if self.mods.is_mod(code):
+                if ev.isAutoRepeat() and code in self.keys:
+                    return                      # held Shift repeating; Caps Lock must not toggle on and off
+                self.mods.press(code)
+            xtest.fake_input(self.d, X.KeyPress, code)
+            self.keys.add(code)
+            self.d.flush()
+
+    def keyReleaseEvent(self, ev):
+        code = ev.nativeScanCode()
+        if ev.isAutoRepeat() or code not in self.keys:
+            return
+        xtest.fake_input(self.d, X.KeyRelease, code)
+        self.keys.discard(code)
+        self.d.flush()
+        if self.mods.is_mod(code):
+            self.mods.release(code)
+
+    def paste(self):
+        text = QGuiApplication.clipboard().text()
+        if not text or len(text) > 4000:
+            return False
+        self.let_go()                       # Ctrl/Shift up first, or the desk would get Ctrl+letters
+        if self.typer is None:
+            self.typer = desk_module().Desk(attach_only=True)
+        self.typer.type(text)
+        return True
+
+    def let_go(self):
+        for code in list(self.keys):
+            xtest.fake_input(self.d, X.KeyRelease, code)
+        for b in list(self.buttons):
+            xtest.fake_input(self.d, X.ButtonRelease, b)
+        self.keys.clear()
+        self.buttons.clear()
+        self.d.flush()
+        self.mods.clear()
+
+    def focusOutEvent(self, ev):            # nothing stays held down on the desk when they look away
+        self.let_go()
+        super().focusOutEvent(ev)
+
+    def focusNextPrevChild(self, _next):    # Tab belongs to the desk
+        return False
+
+    def closeEvent(self, ev):               # closed with the title bar's X: remember where they had it
+        if not self.saved:
+            self.saved = True
+            try:
+                desk_module().save_view_place()
+            except Exception:  # noqa: BLE001
+                pass
+        super().closeEvent(ev)
+
+
+def main():
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print(__doc__)
+        return
+    app = QApplication(sys.argv)
+    app.setApplicationName("vc-desk-view")
+    app.setDesktopFileName("vc-desk-view")
+    try:
+        v = View()
+    except Exception as e:  # noqa: BLE001
+        print(f"vc-desk-view: cannot reach desk {DESK}: {e}", file=sys.stderr)
+        sys.exit(1)
+    v.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
