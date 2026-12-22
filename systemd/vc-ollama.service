@@ -1,0 +1,20 @@
+# Template (optional): install.sh --local-model writes ~/.config/systemd/user/vc-ollama.service with @OLLAMA@ =
+# the ollama binary. A private `ollama serve` on 127.0.0.1:11435 used only while Claude is unavailable
+# (usage limit or no internet). Models live in ~/.local/share/voice-control/ollama.
+[Unit]
+Description=voice-control local model (private ollama on :11435)
+
+[Service]
+Environment=OLLAMA_HOST=127.0.0.1:11435
+Environment=OLLAMA_MODELS=%h/.local/share/voice-control/ollama
+Environment=OLLAMA_KEEP_ALIVE=30s
+Environment=OLLAMA_MAX_LOADED_MODELS=1
+Environment=OLLAMA_NUM_PARALLEL=1
+Environment=OLLAMA_FLASH_ATTENTION=1
+Environment=OLLAMA_KV_CACHE_TYPE=q8_0
+ExecStart=@OLLAMA@ serve
+Restart=on-failure
+Nice=5
+
+[Install]
+WantedBy=default.target
