@@ -29,30 +29,29 @@ REAL_YDOTOOL = "/usr/bin/ydotool"
 
 DEFAULTS = {
     "wake_words": ["computer", "jarvis"],
-    "hold_mode": "command",               # holding G4: "command" = talk to the assistant (tap, then hold = dictation)
+    "hold_mode": "command",               # holding the talk key: "command" = talk to the assistant (tap, then hold = dictation)
                                           #             "dictate" = dictation (wake word or tap-then-hold = assistant)
     "double_press": True,                 # tap-then-hold does the other thing
     "brain": True,                        # a local model thinks about every request before anything runs
     "agent_screen": "allow",              # allow: agents may look/click when a job needs it; ask: only after asking
-    # 12-21 (user asked: 5 agents ran out of 4 desks): how many agent desks may run at once, one per working agent.
+    # how many agent desks may run at once, one per working agent.
     # Each is display :76+N. MAX_DESKS is the hard cap the scripts accept (:77-:88).
-    "agent_desks": 8,
+    "agent_desks": 4,
     "agent_updates": 3,                   # minutes between spoken progress updates from a working agent (0 = off)
     "context_minutes": 20,                # how far back a follow-up can refer
     "screen_model": "sonnet",             # the Claude model that looks at screenshots
     "voice_enabled": True,
     "voice": "kokoro:bm_fable",           # others: kokoro:bm_lewis, kokoro:bm_daniel, kokoro:bm_george, piper:alan
     "voice_speed": 1.0,
-    # 12-19 (user asked): "auto" = Claude picks per job. Agents: haiku for tiny chores, sonnet for normal jobs, opus
+    # "auto" = Claude picks per job. Agents: haiku for tiny chores, sonnet for normal jobs, opus
     # for heavy coding/debugging/big server work. Questions: haiku only for plain standalone facts (tested 20 vs
     # sonnet: right on all of those, but it failed web lookups and context follow-ups), sonnet for the rest.
-    # Fable is never picked by itself: only when he names it ("use Fable", "have Fable do it", "ask Fable").
+    # Fable is never picked by itself: only when the user names it ("use Fable", "have Fable do it", "ask Fable").
     "agent_model": "auto",
     "hard_model": "opus",                 # what "use Opus" means
     "effort": "auto",                     # auto: medium, or high when the brain says the job needs it
     "ask_model": "auto",
-    # 12-18: everything moved to Claude (the old qwen3.5:4b sent requests to the wrong places).
-    # 12-19: a bigger local model is back ONLY for when Claude is out (usage limit / no internet): it plans with
+    # Claude does the planning. The local model is used ONLY for when Claude is out (usage limit / no internet): it plans with
     # thinking on and a schema of real tool names, answers general questions it is sure of, reads screens. Agent
     # jobs are never given to it: they are saved and start when Claude is back (vc-ollama.service on :11435).
     "local_model": "qwen3.5:9b",
@@ -69,7 +68,7 @@ DEFAULTS = {
     # connected screens (the primary/biggest = main, the next = left).
     "monitors": {
         "left": {"output": "", "names": ["left", "side", "vertical", "portrait", "second"]},
-        "main": {"output": "", "names": ["main", "big", "middle", "center", "primary", "gaming"]},
+        "main": {"output": "", "names": ["main", "big", "middle", "center", "primary"]},
     },
     "touch_output": "",                   # a small touchscreen for the panel, if you have one (e.g. "DP-3")
     "never_touch_outputs": [],            # outputs whose brightness is never changed (the touch_output always is)
@@ -78,12 +77,13 @@ DEFAULTS = {
     "ask_mcp": [],
     # SSH host aliases agents may use, shown on the panel as where an agent works: {"alias": "Display name"}
     "ssh_hosts": {},
+    "default_mix": "Headphones",          # Audio Mixer only: the mix a channel change goes to when none is named
     "extra_blank_units": [],              # your own screen-blanker user units (see blank_units below)
-    # The key you hold to talk (shown in help and agent rules). The key itself is bound in your hotkey tool.
+    # Only a label: what the panel and help call the key you hold to talk. The key itself is bound in your
+    # hotkey tool (it runs hotscribe while held).
     "talk_key": "G4",
     "steps": {"little": 10, "normal": 15, "lot": 30},
     "suggest_after": 3,                   # same loose request this many times -> offer to make a command
-    "spotify_client_id": "",
 }
 
 MAX_DESKS = 12

@@ -24,12 +24,13 @@ the assistant** (nothing is typed). **Tap it, then hold = dictation** (hotscribe
   by `install.sh`). It asks the daemon about every piece of text; if the daemon is down it types as usual.
 - `vc/daemon.py`: press state machine, request handling, speech queue, timers, the socket server the CLI and the
   panel talk to.
-- `vc/tools.py`: mixer, media, Discord, monitors, apps, windows, timers, weather… `vc/spotify.py`: music
+- `vc/tools.py`: sound (Audio Mixer's socket when it runs, else `vc/plainaudio.py` = plain `pactl`), media, Discord, monitors, apps, windows, timers, weather… `vc/spotify.py`: music
   (understands requests against your playlists). `vc/extras.py`: memory (remember / forget) and screen tools
   (look, click, pointer, keys).
 - `vc/llm.py`: `claude -p` calls (`quick()` for small internal jobs on `quick_model`) and the local model.
   `vc/usage.py`: Claude usage counted from `~/.claude/projects`. `vc/sessions.py`: index of Claude sessions.
-- `vc/tts_server.py`: speech (Kokoro, or Piper) in its own venv. `panel/panel.py`: the panel and tray icon.
+- `vc/tts_server.py`: speech (Kokoro, or Piper) in its own venv. `panel/panel.py`: the panel and tray icon (a normal window; docked frameless on the touchscreen only when
+  `touch_output` is set).
 
 ## The brain (planner)
 
@@ -81,7 +82,7 @@ cut off carries on with a summary of where it was (`Agent.handover()`). Stop = k
 Each working agent gets its own hidden desktop (`bin/vc-desk`): an Xwayland display with its own pointer,
 keyboard and Firefox, so it never collides with what you are doing.
 
-- Setting `agent_desks` (default 8; panel Settings → Thinking, chips 4/6/8/12; hard cap `config.MAX_DESKS` = 12).
+- Setting `agent_desks` (default 4; panel Settings → Thinking, chips 4/6/8/12; hard cap `config.MAX_DESKS` = 12).
   Desk N is display `:76+N` (`:77`–`:88`), units `vc-desk[-N]`, `vc-desk-firefox[-N]`. `Manager.desk_for` sets
   `VC_DESK` per run; if all are taken, the least recently used one is shared.
 - Desk 1 uses the main desk Firefox profile (`~/.local/share/voice-control/desk/firefox`); desks 2+ start from a

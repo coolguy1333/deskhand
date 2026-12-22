@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(ROOT_BIN))
 from vc.config import blank_units, load as load_settings, touch_output  # noqa: E402  the touchscreen the panel lives on (setting touch_output)
 KEY = str(load_settings().get("talk_key") or "the talk key")     # the key you hold, as the panel names it
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control", "daemon.sock")
-# black, to sit between Spotify and the audio deck; cream text and Claude's terracotta accent
+# black background; cream text and Claude's terracotta accent
 BG, CARD, LINE, TEXT, DIM, ACCENT, WARN, BAD, GOOD, PURPLE, BLUE = (
     "#000000", "#141413", "#2b2a27", "#f5f4ed", "#9c988f", "#d97757", "#e8b34b", "#e5675f", "#8fbf7f", "#c9a7e8",
     "#9cb4d8")
@@ -123,7 +123,7 @@ def card(name="card"):
 
 class VScroll(QScrollArea):
     """Scrolls up and down only: the content is always exactly as wide as the panel, so a finger can never drag it
-    sideways (12-18: long text made it wider and the touch scroller moved it left and right)."""
+    sideways (long text would make it wider and the touch scroller would move it left and right)."""
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         if self.widget():
@@ -298,7 +298,10 @@ class Panel(QWidget):
         super().__init__()
         self.setObjectName("root")
         self.setWindowTitle("Voice Control")
-        self.setWindowFlag(Qt.FramelessWindowHint, True)
+        # Docked (frameless, placed on the touchscreen) only when a touchscreen is set up (setting touch_output);
+        # otherwise a normal window you move and size yourself, and the desktop remembers where you put it.
+        self.docked = bool(touch_output())
+        self.setWindowFlag(Qt.FramelessWindowHint, self.docked)
         self.resize(331, 450)
         self.state = {}
         self.agents = {}
@@ -408,16 +411,17 @@ class Panel(QWidget):
         self.tick.timeout.connect(self.draw_timers)
         self.tick.start()
         self.connect_daemon()
-        # go dark while the screens are blanked (the panel is keep-above, so it would stay lit)
+        # go dark while the screens are blanked (it would otherwise stay lit on top of the black)
         self.blank_hidden = False
         self.blank_tick = QTimer(self)
         self.blank_tick.setInterval(3000)
         self.blank_tick.timeout.connect(self.check_blank)
         self.blank_tick.start()
 
-        # follow the screens: the touchscreen goes away when a remote session takes over
-        for sig in (QApplication.instance().screenAdded, QApplication.instance().screenRemoved):
-            sig.connect(lambda *_: QTimer.singleShot(1500, self.place))
+        # docked: follow the touchscreen when screens come and go
+        if self.docked:
+            for sig in (QApplication.instance().screenAdded, QApplication.instance().screenRemoved):
+                sig.connect(lambda *_: QTimer.singleShot(1500, self.place))
 
         self.tray = QSystemTrayIcon(dot_icon(ACCENT), self)
         menu = QMenu()
@@ -446,17 +450,15 @@ class Panel(QWidget):
             self.show()
 
     def place(self):
-        """Put the panel in its slot on the touchscreen, or, when that screen is off (remote
-        session), in the bottom-right corner of whatever screen there is."""
+        """Docked only: put the panel in the top-right corner of the touchscreen (setting touch_output). When that
+        screen isn't there (e.g. a remote session), the window stays where it is. Not docked: never moved."""
+        if not self.docked:
+            return
         js = ('var p = null; workspace.windowList().forEach(function (w) { '
               'if (w.resourceClass == "voice-control-panel" && w.normalWindow) p = w; }); '
               'if (p) { var t = null; workspace.screens.forEach(function (o) { if (o.name == "%s") t = o; }); '
-              'var g; if (t) { g = {x: t.geometry.x + t.geometry.width - 331, y: t.geometry.y, width: 331, '
-              'height: Math.min(450, t.geometry.height)}; } '
-              'else { var a = workspace.clientArea(KWin.PlacementArea, workspace.screens[0], workspace.currentDesktop); '
-              'var h = Math.min(450, a.height); '
-              'g = {x: a.x + a.width - 331, y: a.y + a.height - h, width: 331, height: h}; } '
-              'p.frameGeometry = g; }') % touch_output().replace('"', '')
+              'if (t) p.frameGeometry = {x: t.geometry.x + t.geometry.width - 331, y: t.geometry.y, width: 331, '
+              'height: Math.min(450, t.geometry.height)}; }') % touch_output().replace('"', '')
         try:
             path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "voice-control", "panel-place.js")
             with open(path, "w") as f:
@@ -777,7 +779,7 @@ class Panel(QWidget):
 
     def stop_agent(self, aid, btn, text):
         """Stopping an agent kills its work: it takes two taps, and never a tap right after the panel jumped
-        (12-18: tapping No on a question hid the card, the next tap landed on Stop and killed an agent)."""
+        (tapping No on a question can hide the card, and the next tap would land on Stop and kill an agent)."""
         now = time.time()
         if now - getattr(self, "layout_jump", 0) < 0.8:
             return
@@ -1009,7 +1011,7 @@ class Panel(QWidget):
             l.addWidget(label("Adding it up…", "dim"))
             return c
         lim = u.get("limits") or {}
-        for r in lim.get("rows") or []:          # plan limits, from Claude Code's own /usage (12-19)
+        for r in lim.get("rows") or []:          # plan limits, from Claude Code's own /usage
             col = GOOD if r["used"] < 60 else WARN if r["used"] < 85 else BAD
             n = round(r["used"] * 12 / 100)
             l.addWidget(label(f"<b>{esc(r['name'])}</b>: <span style='color:{col}'>{r['used']}% used</span> · "

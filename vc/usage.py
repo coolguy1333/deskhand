@@ -98,7 +98,7 @@ def summary(max_age=120):
     return out
 
 
-# ---------------------------------------------------------------- plan limits (12-19, user asked)
+# ---------------------------------------------------------------- plan limits
 # Claude Code's own `/usage` (what the user sees typing /usage): the 5-hour session, the week, the Fable week, with reset
 # times. No model call, ~2 s; cached so the panel's refreshes don't run it each time.
 _limits = {"at": 0.0, "data": None}

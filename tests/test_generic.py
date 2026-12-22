@@ -1,7 +1,8 @@
 """Keeps the repo free of owner-specific setup details (patterns only; no real values live here).
 
 Every tracked text file is checked for private network addresses, MAC addresses, tailnet / tunnel / Access team
-hostnames, internal-service hostnames, home folders, container numbers and phone numbers. Examples must use the
+hostnames, internal-service hostnames, home folders, container numbers, phone numbers, personal email addresses
+and dated dev-diary notes ("12-18: user asked ..."). Examples must use the
 placeholders: 192.0.2.10 / 198.51.100.x (or 192.168.1.10 where a private range must be shown), 10.0.x.x,
 100.64.0.x, hosts pve1 / pve2 / pbs1, containers CT 101 / CT 102, example.com, my-tunnel, your-team.
 
@@ -60,6 +61,9 @@ PATTERNS = [
     ("container number", re.compile(r"\b(CT|VM|VMID|LXC)[ #-]?(\d{3,4})\b"), None),
     ("email", re.compile(r"\b[\w.+-]+@(?:gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|proton(?:mail)?)\.(?:com|me|ch)\b", re.I),
      re.compile(r"^(?:you|your-name|name|user|someone|example)@", re.I)),
+    # dev-diary notes ("12-18: ...", "(user asked)") belong in a changelog or commit message, not in the code
+    ("diary date", re.compile(r"(?<![\w./:-])1[0-2]-[0-3]\d(?![\w./:-]|-\d)"), None),
+    ("diary note", re.compile(r"\b(?:user|he|she) (?:asked|rule|wanted|complained|reported|hated|despised)\b", re.I), None),
     ("phone", re.compile(r"(?<![\d.\w-])\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}(?![\d\w-])"), re.compile(r"555[-. ]01\d\d$|^\(?555\)?[-. ]")),
 ]
 

@@ -1,4 +1,4 @@
-"""Act in one window without taking the computer away from the user (12-18).
+"""Act in one window without taking the computer away from the user.
 
 An agent (or dictation) types into ITS window, even when the user has clicked somewhere else since. For each short burst:
   1. wait for a gap in their typing (no key or button held), then hold their keyboard and mouse: whatever they press
@@ -269,7 +269,7 @@ WAIT_MAX = 90         # how long one action waits for that (an agent's command m
 
 
 def dictating():
-    """True while G4 is held: hotscribe runs a hotscribe-stream process only for the length of a press."""
+    """True while the talk key is held: hotscribe runs a hotscribe-stream process only for the length of a press."""
     for pid in os.listdir("/proc"):
         if pid.isdigit():
             try:

@@ -18,7 +18,7 @@ set a timer for ten minutes for the pizza
 remind me to take out the trash at 7 pm
 open steam
 close discord
-launch stormworks
+launch a game like Portal 2
 mute my mic
 i'm going to bed, turn everything off
 what's on my left monitor
@@ -26,7 +26,7 @@ click the join voice button
 scroll down
 press enter
 look at the error on my screen and fix it
-update the uptime monitor to the latest version
+update my website to the latest version
 remember that my chat volume should be 60 when i'm gaming
 what do you remember about me
 thanks

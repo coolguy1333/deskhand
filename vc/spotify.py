@@ -114,6 +114,16 @@ def find_playlist(name):
     return next((p for p in pls if p["name"] == hit), None), pls
 
 
+def not_running():
+    """-> (spoken, detail) for a music command when the Spotifast player can't take it."""
+    import shutil
+    if shutil.which("spotifast"):
+        return "Spotifast isn't running", "Start the Spotifast player and ask again."
+    return ("Music commands need the Spotifast player", "Searching, playlists, likes, shuffle and seeking go "
+            "through Spotifast's command line (spotifast on the AUR / its releases). Play, pause and skip work "
+            "with any player.")
+
+
 def _spotifast(*args, timeout=20):
     if run(["pgrep", "-x", "spotifast"]).returncode:
         return None
@@ -137,7 +147,7 @@ def spotify_play(app, query="", kind="track", own=True, **_):
     before = now_playing()
     r = _spotifast("play-search", "--kind", kind, *query.split())
     if r is None:
-        return fail("Spotify isn't running")
+        return fail(*not_running())
     if r.returncode:
         return fail(f"I couldn't find {query}", (r.stderr or r.stdout).strip()[-200:])
     np = None
@@ -162,7 +172,7 @@ with JSON only:
 {"why": "<8 words>", "action": "my_playlist" | "track" | "artist" | "album" | "find_playlist", "index": <playlist number, only for my_playlist>, "query": "<Spotify search words, for the other actions>"}
 
 How to choose:
-- If the request names, or nearly names, one of their playlists, use my_playlist. "some jams" with a playlist "Jams" means that playlist.
+- If the request names, or nearly names, one of their playlists, use my_playlist. "some workout music" with a playlist "Workout" means that playlist.
 - A genre, mood or activity ("some jazz", "something chill", "music for studying"): use my_playlist when one of theirs clearly fits by its name or description; otherwise find_playlist with the genre or mood as the query.
 - "some <artist>", "songs by <artist>", or a band or musician's name alone: artist, with the artist's correct full name. Never answer an artist request with a playlist.
 - A specific song (often "<title> by <artist>"): track, query "<title> <artist>".
@@ -262,7 +272,7 @@ def music_play(app, request="", again=0, **_):
         LAST_MUSIC["picked"].append(pl["name"])
         r = _spotifast("play-uri", pl["uri"])
         if r is None:
-            return fail("Spotify isn't running")
+            return fail(*not_running())
         if r.returncode:
             return fail(f"{pl['name']} wouldn't play", (r.stderr or r.stdout).strip()[-200:])
         mine = "your playlist " if pl["group"] == "mine" else ""
@@ -271,7 +281,7 @@ def music_play(app, request="", again=0, **_):
     if pick["action"] == "find_playlist":
         r = _spotifast("play-search", "--kind", "playlist", *pick["query"].split())
         if r is None:
-            return fail("Spotify isn't running")
+            return fail(*not_running())
         if r.returncode:
             return fail(f"I couldn't find a playlist for {pick['query']}", (r.stderr or r.stdout).strip()[-200:])
         return ok(f"Playing a {pick['query']} playlist from Spotify", f"Why: {pick['why']}")
@@ -290,7 +300,7 @@ def spotify_queue(app, query="", **_):
 def spotify_like(app, **_):
     r = _spotifast("like")
     if r is None:
-        return fail("Spotify isn't running")
+        return fail(*not_running())
     if r.returncode:
         return fail("That didn't work", (r.stderr or r.stdout).strip()[-200:])
     np = now_playing()
@@ -308,7 +318,7 @@ def spotify_mode(app, what="shuffle", state="toggle", **_):
         what, arg = "shuffle", ([state] if state in ("on", "off") else [])
     r = _spotifast(what, *arg)
     if r is None:
-        return fail("Spotify isn't running")
+        return fail(*not_running())
     if r.returncode:
         return fail("That didn't work", (r.stderr or r.stdout).strip()[-200:])
     raw = _spotifast("now-playing", "--raw")
@@ -328,7 +338,7 @@ def spotify_seek(app, seconds=30, **_):
         return fail("How far should I skip?")
     r = _spotifast("seek", "--", str(sec)) if sec < 0 else _spotifast("seek", str(sec))
     if r is None:
-        return fail("Spotify isn't running")
+        return fail(*not_running())
     return fail("That didn't work", (r.stderr or r.stdout).strip()[-200:]) if r.returncode else ok("")
 
 
@@ -411,13 +421,13 @@ def playlist_play(app, name="", vibe="", **_):
         want = name or vibe
         r = _spotifast("play-search", "--kind", "playlist", *want.split())
         if r is None:
-            return fail("Spotify isn't running")
+            return fail(*not_running())
         if r.returncode:
             return fail(f"I couldn't find a playlist for {want}", (r.stderr or r.stdout).strip()[-200:])
         return ok(f"That's not one of yours, so I'm playing the top Spotify playlist for {want}")
     r = _spotifast("play-uri", pl["uri"])
     if r is None:
-        return fail("Spotify isn't running")
+        return fail(*not_running())
     if r.returncode:
         return fail(f"{pl['name']} wouldn't play", (r.stderr or r.stdout).strip()[-200:])
     return ok(f"Playing {pl['name']}", pl["desc"])

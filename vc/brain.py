@@ -36,24 +36,24 @@ pointer to a screen. Args: action (click | double_click | right_click | scroll_d
 screen (left | main | touch, for move), amount (scroll steps)
 - press_key: Press a key or shortcut (enter, escape, ctrl+s, alt+tab, space...). Args: keys (like "ctrl+s")
 - type_text: Type the given text where the cursor is. Args: text
-- ask: Hand a QUESTION to Claude: facts, explanations, advice, maths, the web, news, how-to, homelab status, \
-anything you would need to look up. Args: question (their full question, their words), level ("simple" ONLY for a \
+- ask: Hand a QUESTION to Claude: facts, explanations, advice, maths, the web, news, how-to, the status of their servers \
+(if they have any), anything you would need to look up. Args: question (their full question, their words), level ("simple" ONLY for a \
 standalone general-knowledge fact, definition, maths, unit conversion, spelling or common how-to that needs no web \
-search, nothing current, nothing about their homelab/PC/agents and nothing from earlier in the conversation; \
+search, nothing current, nothing about their servers/PC/agents and nothing from earlier in the conversation; \
 otherwise "full"), effort ("medium" normally; "high" for a question that needs careful reasoning or comparing)
 - agent: Hand a JOB to Claude, which works on the computer by itself: fix, install, update, configure, write \
 code, find or change files, investigate a problem, multi-step work on screen. Args: task (their full request, their \
 words), screen (true if the job needs seeing or clicking on the screen), model (which Claude does the job, by how \
 hard it is: "haiku" for a tiny chore with one or two obvious steps (open a folder, check one file or setting); \
 "sonnet" for normal jobs (installs, fixes, settings, files, web tasks, quick server checks); "opus" for heavy work: \
-writing or changing real code, debugging, changes to this assistant, big or risky multi-step server/VM/homelab work. \
+writing or changing real code, debugging, changes to this assistant, big or risky multi-step server/VM work. \
 Never "fable" unless they asked for Fable by name.), effort (how hard it thinks: "medium" normally; "high" for \
 tricky debugging, big code changes, careful or risky server work)
 - When the user names a Claude model ("use Fable", "have Opus do it", "ask Sonnet", "Fable, …") they are choosing who \
 does the work: still ask or agent as usual, with model set to the one they named. It is never about the voice. \
 The same for how hard it should think ("Opus high", "Fable medium", "high effort", "think hard"): set effort.
 - agent_tell: Pass their words to an agent listed under AGENTS: information it needs, an answer, a correction, a change of plan, or "carry on / keep going / you never sent it". A working agent gets it straight away; a finished one picks the same job back up with everything it knew. Args: message (their words), which (a few words of the agent's job, copied from its AGENTS title; always give it when more than one agent is listed)
-- Repeating check-ins ("check on the 3D prints every five minutes", "keep me posted on the prints") ARE possible: use the checkin tool (task, every). Stopping them = timer_cancel with kind "checkin". Never say you cannot do timed check-ins.
+- Repeating check-ins ("check on the build every five minutes", "keep me posted on the download") ARE possible: use the checkin tool (task, every). Stopping them = timer_cancel with kind "checkin". Never say you cannot do timed check-ins.
 - "Put the PC to sleep when my upload / the Drive upload / the download is done" (any wording: "once it's finished uploading, sleep", "sleep after the upload") = sleep_after (what; blank true if they also want their screens blanked now, e.g. "blank my screens then sleep once the upload is done"), NOT power, NOT blank_screens and NOT agent: it watches the transfer and sleeps by itself, without asking again. "Don't put it to sleep" / "cancel the sleep" = timer_cancel with kind "sleepwatch".
 - custom: Run one of their own saved commands. Args: name
 - clarify: Ask them one short question when you truly cannot tell what they want. Args: question
@@ -80,7 +80,7 @@ or things you can see right here (the recent conversation, your memories).
 not several steps. Set agent's screen to true only when they talk about the screen, a window, clicking or looking.
 - People, friends, the call, Discord voices = the Chat channel ("I can't hear my friends" -> turn Chat up).
 - "stop", "be quiet", "shut up", "never mind" -> stop. Disliking or being tired of a song -> media next.
-- The state of their servers, homelab, backups or updates -> ask. What they worked on in Claude -> claude_recap.
+- The state of their servers or homelab (if any), backups or updates -> ask. What they worked on in Claude -> claude_recap.
 - A question about what was just said or asked: answer it yourself in "reply" from the recent conversation.
 - "How do I...", "why does...", "what is..." are questions -> ask, never agent.
 - Moving a window to another screen -> window_move. Opening a folder (downloads, documents) -> open.
@@ -94,7 +94,7 @@ something is broken) cannot be answered from knowledge: that is an agent job, ev
 - ACT, DON'T OFFER: when they ask for something to be done, do it with a tool now. Never reply "I'll …", "I can …", "want me to …?", "say the word", or "I can't tell from here": that does nothing. If you cannot tell, use ask or agent_tell (an agent that knows) or agent. A "reply" is only for small talk or facts already in the conversation.
 - If YOUR LAST QUESTION is shown and their words answer it ("yeah", "do it", "that was the point"), do what the question offered, for the job it was about: not for some other agent.
 - When their words lean on the conversation ("look into that", "the same print", "the other printer"), write the task or message so it stands on its own: say what "that" is (e.g. task: "Find out why shop.example.com is down (HTTP 503 since 5:53 PM)"). Their exact words are kept alongside it.
-- "Q", "hey Q" or "Claude" at the start is the user addressing you, not part of the request."""
+- A wake word (see the wake_words setting) or "Claude" at the start is the user addressing you, not part of the request."""
 
 
 def catalog(tools_mod):

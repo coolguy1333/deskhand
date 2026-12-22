@@ -5,7 +5,7 @@ import test_intent
 D=[c for c in vars(daemon).values() if isinstance(c,type) and hasattr(c,'run_plan')][0]
 d=D()
 bad=0; tot=0; times=[]
-extra={"i can't hear my friends":"volume","how's the homelab doing":"ask","click the join voice button":"screen_click","look at the error on my screen and fix it":"agent","how do i exit vim":"ask","what's on my left monitor":"screen_look","scroll down":"pointer","press enter":"press_key","remember that i like my chat at 60":"remember","move steam to the main monitor":"window_move","open my downloads folder":"open","who won the world series in 2016":"ask","what do you remember about me":"memories","it's too loud":"volume","move my mouse to the left monitor":"pointer","type hello world":"type_text","forget that thing about chat volume":"forget","update the uptime monitor":"agent","play some jams":"music_play"}
+extra={"i can't hear my friends":"volume","how's the homelab doing":"ask","click the join voice button":"screen_click","look at the error on my screen and fix it":"agent","how do i exit vim":"ask","what's on my left monitor":"screen_look","scroll down":"pointer","press enter":"press_key","remember that i like my chat at 60":"remember","move steam to the main monitor":"window_move","open my downloads folder":"open","who won the world series in 2016":"ask","what do you remember about me":"memories","it's too loud":"volume","move my mouse to the left monitor":"pointer","type hello world":"type_text","forget that thing about chat volume":"forget","update my website":"agent","play some jams":"music_play"}
 cases=[(k,v[0]) for k,v in test_intent.CASES.items()]+list(extra.items())
 for q,exp in cases:
     hint=intent.match(q,{"profiles":[],"last":None})

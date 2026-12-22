@@ -15,7 +15,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from . import config, sleepwatch
+from . import config, plainaudio, sleepwatch
 
 TOOLS = {}
 
@@ -87,9 +87,20 @@ def fail(say, detail=""):
     return {"ok": False, "say": say, "detail": detail}
 
 
-# ---------------------------------------------------------------- Audio Mixer
+# ---------------------------------------------------------------- sound
+# With Audio Mixer (github.com/coolguy1333/Audio-Mixer) running, its channels and mixes are used. Without it,
+# plain PipeWire/PulseAudio through pactl (vc/plainaudio.py): default output, default mic, or the streams of an app.
+def mixer_socket():
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "audio-mixer.sock")
+
+
+def plain_audio():
+    """True when sound goes through pactl instead of Audio Mixer."""
+    return not os.path.exists(mixer_socket())
+
+
 def mixer(msg):
-    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "audio-mixer.sock")
+    path = mixer_socket()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(5)
     try:
@@ -103,6 +114,8 @@ def mixer(msg):
             buf += chunk
         return json.loads(buf.split(b"\n")[0] or b"{}")
     except (OSError, ValueError) as e:
+        if not os.path.exists(path):
+            return {"error": "that needs the Audio Mixer app, which isn't running"}
         return {"error": f"the audio mixer isn't answering ({e})"}
     finally:
         s.close()
@@ -117,7 +130,7 @@ MIX_ALIASES = {"headset": "Headphones", "headphone": "Headphones", "cans": "Head
                "stream": "Record"}
 
 
-DEFAULT_MIX = "Headphones"
+DEFAULT_MIX = "Headphones"      # Audio Mixer: the mix a channel change goes to when none is named (setting default_mix)
 
 
 def audio_label(name, mixn, kind):
@@ -144,12 +157,13 @@ def resolve_audio(target, mix):
     mix_name = best(MIX_ALIASES.get(m, m), mixes) if m and not everywhere else None
     if not t or t in ("everything", "all", "volume", "master", "it", "sound", "audio"):
         # "turn it up" with no target: the mix they named, else headphones
-        return st, "mix", mix_name or "Headphones", None, None
+        return st, "mix", mix_name or (config.load().get("default_mix") or DEFAULT_MIX), None, None
     t = CHANNEL_ALIASES.get(t, t)
     ch = best(t, chans, 0.7)
+    default_mix = config.load().get("default_mix") or DEFAULT_MIX
     if ch and not (best(MIX_ALIASES.get(t, t), mixes, 0.85) and ch == "Mic" and t != "mic"):
-        if not mix_name and not everywhere and ch != "Mic" and DEFAULT_MIX in mixes:
-            mix_name = DEFAULT_MIX          # "turn music down" means in the headphones unless they say otherwise
+        if not mix_name and not everywhere and ch != "Mic" and default_mix in mixes:
+            mix_name = default_mix          # "turn music down" means in the headphones unless they say otherwise
         return st, "channel", ch, mix_name, None
     mx = best(MIX_ALIASES.get(t, t), mixes, 0.7)
     if mx:
@@ -180,6 +194,8 @@ def amount_of(app, amount, size):
       amount="number 0-100 (percent points, or the level for set); omit if not said",
       size="little | normal | lot when no number was said")
 def volume(app, target="", mix="", direction="set", amount=None, size="normal", **_):
+    if plain_audio():
+        return plain_volume(app, target, direction, amount, size)
     st, kind, name, mixn, err = resolve_audio(target, mix)
     if err:
         return fail(err)
@@ -204,9 +220,36 @@ def volume(app, target="", mix="", direction="set", amount=None, size="normal", 
     return ok(f"{label} is at {new}", f"{label}: {cur} → {new}", undo=lambda: apply(cur))
 
 
+def plain_volume(app, target, direction, amount, size):
+    """volume without Audio Mixer (pactl)."""
+    kind, ids, label, err = plainaudio.resolve(target)
+    if err:
+        return fail(err)
+    if direction == "set" and amount in (None, ""):
+        return fail("What level?")
+    cur = plainaudio.level(kind, ids)[0]
+    n = amount_of(app, amount, size)
+    new = max(0, min(100, n if direction == "set" else cur + (n if direction == "up" else -n)))
+    if new == cur:
+        return ok(f"{label} is already at {cur}")
+    err = plainaudio.set_volume(kind, ids, new)
+    if err:
+        return fail(f"I couldn't change {label}", err)
+    return ok(f"{label} is at {new}", f"{label}: {cur} → {new}", undo=lambda: plainaudio.set_volume(kind, ids, cur))
+
+
 @tool("mute", "Mute or unmute a mixer channel or mix. target 'Mic' mutes the microphone everywhere.",
       target="channel or mix name", mix="optional: Headphones or Speaker", state="on | off | toggle")
 def mute(app, target="", mix="", state="toggle", **_):
+    if plain_audio():
+        kind, ids, label, err = plainaudio.resolve(target)
+        if err:
+            return fail(err)
+        cur = plainaudio.level(kind, ids)[1]
+        new = (not cur) if state == "toggle" else state == "on"
+        err = plainaudio.set_mute(kind, ids, new)
+        return fail(f"I couldn't change {label}", err) if err else \
+            ok(f"{label} {'muted' if new else 'unmuted'}", undo=lambda: plainaudio.set_mute(kind, ids, cur))
     st, kind, name, mixn, err = resolve_audio(target, mix)
     if err:
         return fail(err)
@@ -230,6 +273,12 @@ def mute(app, target="", mix="", state="toggle", **_):
 @tool("volume_query", "Say the current volume of a channel or mix.", target="channel or mix name",
       mix="optional mix")
 def volume_query(app, target="", mix="", **_):
+    if plain_audio():
+        kind, ids, label, err = plainaudio.resolve(target)
+        if err:
+            return fail(err)
+        vol, muted = plainaudio.level(kind, ids)
+        return ok(f"{label} is at {vol}" + (", and muted" if muted else ""))
     st, kind, name, mixn, err = resolve_audio(target, mix)
     if err:
         return fail(err)
@@ -461,7 +510,10 @@ def discord(app, action="mute", **_):
     if not act:
         return fail("I can mute, deafen, or leave voice in Discord")
     if run(["pgrep", "-x", "vesktop"]).returncode and run(["pgrep", "-f", "/opt/vesktop/vesktop"]).returncode:
-        return fail("Discord isn't running")
+        import shutil
+        return fail("Discord isn't running" if shutil.which("vesktop") else
+                    "Discord voice controls need the Vesktop Discord client",
+                    "They use Vesktop's --run-shortcut; the official Discord app has no command line for them.")
     r = run(["vesktop", "--run-shortcut", act], timeout=6)
     if r.returncode:
         return fail("Discord didn't respond", (r.stderr or r.stdout).strip()[-300:])
@@ -648,8 +700,9 @@ def desktop_apps():
     return apps
 
 
-# Spoken name -> the app's name in its .desktop file. Add your own in settings "app_aliases".
-APP_ALIASES = {"discord": "Vesktop", "spotify": "Spotifast", "browser": "Firefox", "files": "Dolphin",
+# Spoken name -> the app's name in its .desktop file. Add your own in settings "app_aliases"
+# (e.g. {"discord": "Vesktop", "spotify": "Spotifast"}); anything else is matched against your installed apps.
+APP_ALIASES = {"browser": "Firefox", "files": "Dolphin",
                "file manager": "Dolphin", "terminal": "Konsole", "settings": "System Settings",
                "system monitor": "System Monitor", "obs": "OBS Studio", "mixer": "Audio Mixer",
                "audio mixer": "Audio Mixer"}
@@ -978,12 +1031,14 @@ def alarm(app, at="", label="", **_):
 
 
 @tool("checkin", "Start repeating spoken check-ins: every so often an agent looks at something and says how it is "
-      "going (e.g. 'check on the 3D prints every 5 minutes'). You CAN do this.", task="what to check, e.g. 'the 3D prints'",
+      "going (e.g. 'check on the build every 5 minutes'). You CAN do this.", task="what to check on, in their words",
       every="how often, e.g. '5 minutes'", duration="optional: how long to keep going, e.g. '2 hours'")
 def checkin(app, task="", every="5 minutes", duration="", **_):
     sec = parse_duration(every) or 300
     sec = max(60, sec)
-    task = (task or "the 3D prints").strip()
+    task = (task or "").strip()
+    if not task:
+        return fail("What should I check on?")
     until = 0
     d = parse_duration(duration) if duration else None
     if d:

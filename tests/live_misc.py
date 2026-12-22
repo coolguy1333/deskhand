@@ -1,6 +1,10 @@
 #!/usr/bin/python3
 """Live checks for the odds and ends: corrections, timers across a restart, clipboard, game list,
-soundboard lookup, the socket's handling of junk, and typing still working with the daemon stopped."""
+soundboard lookup, the socket's handling of junk, and typing still working with the daemon stopped.
+
+Runs against a real running daemon on your own desktop; some checks assume optional pieces (Audio Mixer
+channels, a soundboard, Spotifast playlists, a touchscreen, Steam games) and fail without them.
+"""
 import json
 import os
 import socket

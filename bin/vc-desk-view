@@ -4,7 +4,7 @@ with black bars where the shapes differ. The first time it opens in the TOP HALF
 where they last left it (vc-desk remembers the window's place and size). Their mouse and keyboard pass through to the
 desk; Ctrl+V / Shift+Insert type THEIR clipboard's text into the desk (the desk has its own clipboard).
 
-12-20 (the user found the old one far too laggy): it no longer grabs the whole desk 20 times a second on the UI thread.
+To stay responsive it does not grab the whole desk 20 times a second on the UI thread.
 A grabber thread asks the desk's X server (DAMAGE extension) to say exactly which rectangles changed, fetches only
 those, at up to MAX_FPS, and the window repaints only that part. Mouse and keys never wait behind a grab.
 
@@ -133,7 +133,7 @@ class View(QWidget):
         self.setMinimumSize(270, 240)
         self.d = display.Display(DISPLAY)      # input only; the grabber has its own connection
         sys.path.insert(0, os.path.dirname(HERE))
-        from vc.xkbmods import Mods             # 12-20: Shift/Ctrl/Alt via XKB locks (XTest ones stopped counting)
+        from vc.xkbmods import Mods             # Shift/Ctrl/Alt via XKB locks (XTest ones stopped counting)
         self.mods = Mods(DISPLAY, self.d.get_modifier_mapping())
         self.mods.clear()
         self.img = None

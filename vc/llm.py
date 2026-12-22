@@ -17,9 +17,9 @@ words may be slightly wrong. Reply with ONE JSON object and nothing else: {{"too
 
 Tools:
 {catalog}
-- ask: answer a question or look something up (general knowledge, web search, how-to, homelab status). \
+- ask: answer a question or look something up (general knowledge, web search, how-to, the status of their servers, if any). \
 Args: question (the full question)
-- agent: do real work on the computer, homelab, code or files that none of the tools above can do \
+- agent: do real work on the computer, their servers (if any), code or files that none of the tools above can do \
 (update or fix something, install, configure, investigate, write code). Args: task (the full request, \
 in the user's words), screen (true only if they said to look at the screen)
 - clarify: only when you truly cannot tell what they want. Args: question (short question to ask them)
@@ -51,7 +51,7 @@ OFFLINE_RE = re.compile(r"ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|getaddrinf
 
 
 def _reset_time(text):
-    """'resets 12am (America/New_York)' / 'resets 3:40pm' / 'resets Dec 21, 9am' / older Claude Code's
+    """'resets 12am (UTC)' / 'resets 3:40pm' / 'resets Dec 21, 9am' / older Claude Code's
     'Claude AI usage limit reached|1766210400' -> epoch seconds, or None."""
     e = re.search(r"limit reached\|(\d{10})\b", text or "", re.I)
     if e:
@@ -75,7 +75,7 @@ def _reset_time(text):
     elif when <= now:
         if now - when < datetime.timedelta(hours=12):
             # A time-only reset is the 5-hour limit's, so it is never most of a day away. One that passed within
-            # the last 12 h is an OLD message read late (12-20: "resets 10pm" read at 10:27 PM made Claude "out"
+            # the last 12 h is an OLD message read late ("resets 10pm" read at 10:27 PM must not make Claude "out"
             # until 10 PM the next day). Return it as past: note_cloud then just looks again in 15 min.
             return when.timestamp()
         when += datetime.timedelta(days=1)
@@ -214,7 +214,7 @@ def quick(cfg, prompt, system="", as_json=False, timeout=40):
     return json.loads(m.group())
 
 
-# ---------------------------------------------------------------- which Claude does the work (12-19)
+# ---------------------------------------------------------------- which Claude does the work
 MODELS = ("haiku", "sonnet", "opus", "fable")
 AUTO_PICKS = ("haiku", "sonnet", "opus")         # Fable only when they name it
 _NAME = r"(fable|fabel|faible|opus|sonnet|sonnett|haiku|hiku)"
@@ -249,7 +249,7 @@ _THINK_HARD = re.compile(r"\bthink (?:really |extra |super |very )?hard(?:er)?\b
 
 
 def spoken_effort(text):
-    """How hard the user asked Claude to think ("Fable high", "medium effort", "think hard"), else ""."""
+    """How hard the user wants Claude to think ("Fable high", "medium effort", "think hard"), else ""."""
     m = _EFFORT.search(text or "")
     if m:
         for g in m.groups():
@@ -261,7 +261,7 @@ def spoken_effort(text):
 
 
 def effort_for(cfg, model, picked="", said=""):
-    """-> --effort for a job (12-19, user rule): what they said > haiku always high (cheap) > Fable medium (never high
+    """-> --effort for a job: what they said > haiku always high (cheap) > Fable medium (never high
     unless they say so) > a fixed Settings choice > the brain's pick (medium or high) > medium."""
     if said in LEVELS:
         return said
@@ -300,7 +300,7 @@ def agent_model(cfg, picked="", said=""):
 
 def ask_model(cfg, level="", said="", followup=False):
     """-> the model for a question. Their named model > a fixed Settings choice > haiku for a plain standalone fact
-    > sonnet (web, homelab, their PC, follow-ups, anything unsure)."""
+    > sonnet (web, their servers, their PC, follow-ups, anything unsure)."""
     if said in MODELS:
         return said
     fixed = cfg.get("ask_model", "auto")
@@ -315,7 +315,7 @@ def claude(prompt, model="haiku", system="", tools="", allowed="", resume=None, 
     if not cloud_ok():                    # known to be out: don't spend seconds finding out again
         return "", None, f"Claude unavailable ({cloud_why()})"
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "json", "--permission-mode", "dontAsk",
-           "--effort", effort or ("high" if model == "haiku" else "medium")]    # user rule 12-19: medium default
+           "--effort", effort or ("high" if model == "haiku" else "medium")]    # medium by default
     if system:
         cmd += ["--append-system-prompt", system]
     if tools is not None:
@@ -413,11 +413,11 @@ _ask_session = {"id": None, "at": 0.0}
 
 
 def ask(cfg, question, followup=False, background="", model=None, effort=None):
-    """Answer a question with Claude (+web, +homelab status). -> (spoken, detail, error)"""
+    """Answer a question with Claude (+web, +any status connectors). -> (spoken, detail, error)"""
     resume = _ask_session["id"] if followup and time.time() - _ask_session["at"] < 180 else None
     if background and not resume:            # a resumed session already has the conversation
         question = (background + "The above is background only: use it if their question refers to it, otherwise "
-                    "ignore it.\n\nHis question: " + question)
+                    "ignore it.\n\nTheir question: " + question)
     model = model or ask_model(cfg, followup=bool(resume))
     text, sid, err = claude(question, model=model, effort=effort or effort_for(cfg, model), system=ASK_SYSTEM.replace("{home}", home_note(cfg)),
                             tools="WebSearch,WebFetch,ToolSearch",
@@ -433,12 +433,12 @@ def ask(cfg, question, followup=False, background="", model=None, effort=None):
 
 
 LOCAL_ASK_SYSTEM = """You are the voice assistant on the user's desktop PC, standing in while Claude is unavailable. \
-You have NO internet, NO web search, NO access to their homelab, files or screen: only what you already know. \
+You have NO internet, NO web search, NO access to their servers, files or screen: only what you already know. \
 Your answer is read aloud. Today is {today}.{home}
 
 Answer ONLY when the answer is general, stable knowledge you are sure of (facts, definitions, explanations, maths, \
 unit conversions, how-to steps for common things, advice). If answering needs anything current or specific \
-(news, prices, scores, weather, opening hours, release dates after 2025, anything about their servers, homelab, \
+(news, prices, scores, weather, opening hours, release dates after 2025, anything about their servers, \
 backups, PC, files, accounts or agents; anything about what is on their screen or what you, the assistant or its \
 agents did, opened or are doing: you cannot know that), or you are not sure of the facts, reply with exactly NEEDS_CLAUDE and \
 nothing else. Never guess or make up facts, numbers or names: NEEDS_CLAUDE is always better than a wrong answer.
@@ -452,7 +452,7 @@ def ask_local(cfg, question, background=""):
     """A question while Claude is out: the local model answers what it knows for sure. -> (spoken, detail, error)"""
     why = cloud_why()
     if background:
-        question = background + "The above is background only.\n\nHis question: " + question
+        question = background + "The above is background only.\n\nTheir question: " + question
     try:
         text = local_chat(cfg, question, system=LOCAL_ASK_SYSTEM.format(today=time.strftime("%A %-d %B %Y"),
                                                                                 home=home_note(cfg)),
@@ -463,6 +463,6 @@ def ask_local(cfg, question, background=""):
             r"^\W*(SPOKEN:\s*)?I (cannot|can'?t|do not|don'?t|am unable to|have no)\b.{0,40}\b(tell|know|check|determine|"
             r"access|see|look)", text, re.I):
         return (f"{why}, and that needs Claude. Ask me again then.", f"{why}. The local model only answers "
-                "general questions it is sure of; this one needs the web or the homelab.", None)
+                "general questions it is sure of; this one needs the web or their own systems.", None)
     spoken, detail = split_spoken(text)
     return spoken, (detail or spoken) + f"\n\n(Answered by the local model {cfg['local_model']}: {why}.)", None

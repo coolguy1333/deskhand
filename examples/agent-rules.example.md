@@ -5,6 +5,6 @@
 #
 # Examples:
 # - Never reboot or shut down the servers in the rack (server1, server2).
-# - Never touch the virtual machines with IDs 900-999: they belong to someone else.
-# - Leave the repositories in ~/school exactly as they are.
+# - Never touch the production database.
+# - Leave the files in ~/archive exactly as they are.
 # - My 3D printer is sent jobs through its web page; always ask before starting a print.
