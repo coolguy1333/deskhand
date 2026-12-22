@@ -1,0 +1,2209 @@
+#!/usr/bin/python3
+"""Watch a voice-control agent live in a terminal: vc-agent-view <agent id> [--desk]
+
+Looks and works like the Claude Code terminal in fullscreen mode (the agent IS a Claude Code session): same header,
+● lines, ⎿ results, folded "Read 2 files, ran 3 shell commands" groups, spinner, / menu, permission box, ctrl+o.
+The message bar is pinned to the bottom; the conversation scrolls above it (wheel, PgUp/PgDn).
+Extras: the pictures the agent looks at (screenshots) are shown in the terminal (Konsole/kitty) and open full size
+when clicked; subagents show under the Agent call that started them and open when clicked; messages waiting for
+the agent (typed here or spoken) show above the message bar until it has read them.
+
+--desk: the read-only strip under an agent desk (no input box, detailed view, no pictures).
+
+Reads the agent's own Claude Code session file (~/.claude/projects/<folder>/<session>.jsonl) and follows it as it
+grows. It only reads: closing this window never stops the agent.
+Keys: Enter = it gets your words after its current step · Esc = interrupt now (with your words, if any) ·
+Shift+Enter = new line · ctrl+o = detailed transcript · / = commands · ctrl+c twice = close.
+Mouse: wheel scrolls · click a picture = open it big · click a folded step = unfold · drag = select and copy text.
+!command = run a shell command here · @ = pick a file name · /config = settings.
+"""
+import base64
+import difflib
+import fcntl
+import io
+import json
+import math
+import os
+import random
+import re
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+import unicodedata
+from datetime import datetime
+
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+SOCK = os.path.join(RUN, "daemon.sock")
+SAVED = os.path.expanduser("~/.local/state/voice-control/agents.json")
+CFG_FILE = os.path.expanduser("~/.config/voice-control/agent-view.json")    # this window's own settings
+CFG = {"pictures": True, "picture_size": "large", "mouse": True}
+MODELS, EFFORTS = ("haiku", "sonnet", "opus", "fable"), ("low", "medium", "high", "xhigh", "max")
+HOME = os.path.expanduser("~")
+
+
+def fg(h):
+    return f"\033[38;2;{int(h[0:2], 16)};{int(h[2:4], 16)};{int(h[4:6], 16)}m"
+
+
+def bg(h):
+    return f"\033[48;2;{int(h[0:2], 16)};{int(h[2:4], 16)};{int(h[4:6], 16)}m"
+
+
+# Colours taken from Claude Code 2.1 itself (recorded in a virtual terminal), dark theme.
+R, B, IT, STRIKE, INV = "\033[0m", "\033[1m", "\033[3m", "\033[9m", "\033[7m"
+WHITE, DIM, RULE, CLAY, VERB = fg("ffffff"), fg("a8a8a8"), fg("888888"), fg("d77757"), fg("eb9f7f")
+GREEN, RED, CODE, AMBER, BLUE = fg("4eba65"), fg("ff6b80"), fg("b1b9f9"), fg("ffc107"), fg("b1b9f9")
+PROMPT_BG = bg("323232")
+PINK = fg("fd5db1")                       # Claude Code's bash-mode colour
+ADD_BG, DEL_BG = bg("022800"), bg("3d0100")
+ADD, DEL, DIFF_TXT = fg("78e178") + ADD_BG, fg("e17373") + DEL_BG, fg("f8f8f2")
+
+SPIN = "·✢✳✶✻✽✽✻✶✳✢·"
+VERBS = ("Accomplishing", "Baking", "Brewing", "Churning", "Clauding", "Cogitating", "Computing", "Concocting",
+         "Considering", "Crafting", "Crunching", "Deliberating", "Finagling", "Forging", "Hatching", "Herding",
+         "Honking", "Ideating", "Inferring", "Marinating", "Mulling", "Musing", "Nebulizing", "Noodling",
+         "Percolating", "Pondering", "Processing", "Puttering", "Reticulating", "Ruminating", "Schlepping",
+         "Simmering", "Spelunking", "Stewing", "Tinkering", "Transmuting", "Whirring", "Wrangling")
+DONE_VERBS = ("Baked", "Brewed", "Churned", "Cooked", "Crunched", "Sautéed", "Worked")
+COLLAPSE = {"Bash", "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "ToolSearch"}
+AGENT_TOOLS = ("Agent", "Task")
+
+# Slash commands: Claude Code's own names wherever one fits a voice agent (name, args, what it does, method)
+SLASH = [
+    ("help", "", "Show the commands and keys", "help"),
+    ("agents", "", "List the voice agents", "agents"),
+    ("subagents", "[number]", "List this agent's subagents, or open one", "subagents"),
+    ("resume", "[id or words]", "Watch another agent in this window", "resume"),
+    ("status", "", "Model, session, desk, where it works", "status"),
+    ("model", "[haiku|sonnet|opus|fable]", "Set the agent's model (from its next run)", "model"),
+    ("effort", "[low|medium|high|xhigh|max]", "Set how hard it thinks (from its next run)", "effort"),
+    ("config", "", "Settings: model, effort, pictures, mouse", "config"),
+    ("settings", "", "Settings: model, effort, pictures, mouse", "config"),
+    ("todos", "", "Its current todo list", "todos"),
+    ("context", "", "How full its context is", "context"),
+    ("cost", "", "Tokens this agent has used", "cost"),
+    ("usage", "", "Your Claude plan limits", "usage"),
+    ("image", "[number]", "Open a picture full size (default: the newest)", "image"),
+    ("desk", "[hide]", "Show (or hide) the agent's desk on your left monitor", "desk"),
+    ("export", "[file]", "Save the conversation as text (default ~/Downloads)", "export"),
+    ("copy", "", "Copy its last reply", "copy"),
+    ("stop", "", "Stop the agent (asks you to confirm)", "stop"),
+    ("clear", "", "Clear the screen (the agent keeps its memory)", "clear"),
+    ("exit", "", "Close this window (the agent keeps working)", "exit"),
+    ("quit", "", "Close this window (the agent keeps working)", "exit"),
+]
+_RUNS = "the agent runs without a terminal (claude -p), so there is nothing to do that in"
+NOT_HERE = {
+    "compact": "Claude Code compacts the agent's context by itself when it gets full",
+    "rewind": "the agent's file changes can't be rolled back from here",
+    "permissions": "agents run in auto mode, and voice-control asks you before anything destructive",
+    "mcp": _RUNS, "hooks": _RUNS, "memory": "its memory is Claude Code's memory: ask it to remember",
+    "login": "sign in with `claude auth login` in a normal terminal", "logout": _RUNS, "init": "ask the agent to do it",
+    "review": "ask the agent to review", "security-review": "ask the agent to do it", "ide": _RUNS, "vim": _RUNS,
+    "terminal-setup": _RUNS, "doctor": "run `claude doctor` in a normal terminal", "add-dir": _RUNS,
+    "plugin": _RUNS, "bug": _RUNS, "feedback": _RUNS, "theme": _RUNS, "output-style": _RUNS, "statusline": _RUNS,
+    "release-notes": _RUNS, "upgrade": _RUNS, "privacy-settings": _RUNS, "install-github-app": _RUNS,
+    "pr-comments": "ask the agent to do it", "btw": "just type: it gets your message after its current step",
+}
+
+
+# ── small helpers ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def daemon(msg):
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect(SOCK)
+        s.sendall(json.dumps(msg).encode() + b"\n")
+        return json.loads(s.makefile().readline() or "{}")
+    except (OSError, ValueError):
+        return {}
+
+
+def find_agent(aid):
+    for a in (daemon({"op": "state"}).get("agents") or []):
+        if a["id"] == aid:
+            return a
+    try:
+        return next((a for a in json.load(open(SAVED)) if a["id"] == aid), None)
+    except (OSError, ValueError):
+        return None
+
+
+def session_file(session, cwd):
+    base = os.path.expanduser("~/.claude/projects")
+    slug = re.sub(r"[^A-Za-z0-9]", "-", cwd or HOME)
+    p = os.path.join(base, slug, session + ".jsonl")
+    if os.path.exists(p):
+        return p
+    for d in os.listdir(base):                       # it was started from another folder
+        q = os.path.join(base, d, session + ".jsonl")
+        if os.path.exists(q):
+            return q
+    return p
+
+
+def chw(c):
+    o = ord(c)
+    if o < 32 or unicodedata.combining(c) or o in (0x200b, 0xfe0f):
+        return 0
+    if unicodedata.east_asian_width(c) in ("W", "F") or 0x1f300 <= o <= 0x1faff:
+        return 2
+    return 1
+
+
+def width(s):
+    return sum(chw(c) for c in s)
+
+
+ANSI = re.compile(r"\033\[[0-9;]*m")
+
+
+def plain(s):
+    return ANSI.sub("", s)
+
+
+def clip(s, room):
+    """A plain string cut to `room` cells, with … when it was longer."""
+    if width(s) <= room:
+        return s
+    n, cut = 0, 0
+    for j, c in enumerate(s):
+        if n + chw(c) > room - 1:
+            break
+        n += chw(c)
+        cut = j + 1
+    return s[:cut] + "…"
+
+
+def cells(s, a, b):
+    """The part of a plain string in screen columns a..b-1."""
+    out, col = [], 0
+    for c in s:
+        if a <= col < b:
+            out.append(c)
+        col += chw(c)
+    return "".join(out)
+
+
+def hilite(s, a, b):
+    """A styled row with columns a..b-1 shown selected (inverse)."""
+    out, col, on = [], 0, False
+    for tok in re.findall(r"\033\[[0-9;]*m|.", s, re.S):
+        if tok[0] == "\033" and len(tok) > 1:
+            out.append(tok + ("\033[7m" if on else ""))
+            continue
+        if not on and a <= col < b:
+            out.append("\033[7m")
+            on = True
+        elif on and col >= b:
+            out.append("\033[27m")
+            on = False
+        out.append(tok)
+        col += chw(tok)
+    return "".join(out) + ("\033[27m" if on else "")
+
+
+def tilde(p):
+    p = str(p or "")
+    return "~" + p[len(HOME):] if p.startswith(HOME) else p
+
+
+def dur(sec):
+    sec = int(max(0, sec))
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        return f"{sec // 60}m {sec % 60}s"
+    return f"{sec // 3600}h {sec % 3600 // 60}m"
+
+
+def kfmt(n):
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def ts_of(d):
+    try:
+        return datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, AttributeError):
+        return time.time()
+
+
+def model_name(m):
+    m = str(m or "")
+    x = re.match(r"claude-([a-z]+)-(\d+)-(\d+)", m)
+    if x:
+        return f"{x.group(1).title()} {x.group(2)}.{x.group(3)}"
+    return m.title() if m else ""
+
+
+def clean(text):
+    """Tool output without the reminders Claude Code tucks into it."""
+    text = re.sub(r"<system-reminder>.*?</system-reminder>", "", str(text or ""), flags=re.S)
+    return text.strip("\n")
+
+
+def md(text, base=""):
+    """Inline markdown → [(text, style)], like Claude Code: `code` lavender, **bold** bold."""
+    out = []
+    for part in re.split(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)", text):
+        if not part:
+            continue
+        if part.startswith("`") and part.endswith("`") and len(part) > 2:
+            out.append((part[1:-1], CODE))
+        elif part.startswith("**") and part.endswith("**") and len(part) > 4:
+            out.append((part[2:-2], base + B))
+        else:
+            out.append((part, base))
+    return out
+
+
+def wrap(spans, w, first=(), rest=(), fill=""):
+    """Word-wrap styled spans into rows of at most `w` cells. first/rest = prefix spans of the first / later rows.
+    fill = a background colour painted across the whole row (Claude Code's grey prompt rows)."""
+    def pw(p):
+        return sum(width(t) for t, _ in p)
+    rows, cur, cw = [], list(first), pw(first)
+
+    def base():
+        return pw(rest if rows else first)
+
+    def flush():
+        nonlocal cur, cw
+        rows.append(cur)
+        cur, cw = list(rest), pw(rest)
+    for text, st in spans:
+        for line_i, line in enumerate(text.split("\n")):
+            if line_i:
+                flush()
+            for tok in re.findall(r"\s+|\S+", line):
+                tw = width(tok)
+                if tok.isspace():
+                    if cw > base() and cw + tw <= w:
+                        cur.append((tok, st))
+                        cw += tw
+                    continue
+                if cw + tw > w and cw > base():
+                    flush()
+                while width(tok) > w - cw:                          # a word longer than a row: hard split
+                    cut, n = 0, 0
+                    for i, c in enumerate(tok):
+                        if n + chw(c) > w - cw:
+                            break
+                        n += chw(c)
+                        cut = i + 1
+                    cur.append((tok[:max(1, cut)], st))
+                    tok = tok[max(1, cut):]
+                    flush()
+                cur.append((tok, st))
+                cw += width(tok)
+    rows.append(cur)
+    out = []
+    for r in rows:
+        s = "".join(f"{fill}{st}{t}{R}" for t, st in r)
+        if fill:
+            s += f"{fill}{' ' * max(0, w - sum(width(t) for t, _ in r))}{R}"
+        out.append(s)
+    return out
+
+
+def image_size(raw):
+    if raw[:8] == b"\x89PNG\r\n\x1a\n" and len(raw) > 24:
+        return struct.unpack(">II", raw[16:24])
+    from PIL import Image
+    return Image.open(io.BytesIO(raw)).size
+
+
+class Img:
+    """A picture in the conversation: `rows` terminal rows tall. Drawn with the kitty graphics protocol (Konsole and
+    kitty understand it); when only part of it is on screen, just that band is sent."""
+
+    def __init__(self, no, raw, cols, rows, indent, cw, ch, iw, ih):
+        self.no, self.raw, self.cols, self.rows, self.indent = no, raw, cols, rows, indent
+        self.cw, self.ch, self.iw, self.ih = cw, ch, iw, ih
+        self.im, self.bands = None, {}
+
+    def seq(self, k0, k1):
+        """The escape sequence that draws rows k0..k1 (inclusive) at the cursor."""
+        if (k0, k1) not in self.bands:
+            from PIL import Image
+            if self.im is None:
+                im = Image.open(io.BytesIO(self.raw))
+                im.load()
+                px = (max(1, int(self.cols * self.cw)), max(1, int(self.rows * self.ch)))
+                self.im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB").resize(px, Image.LANCZOS)
+            top, bot = round(k0 * self.ch), min(self.im.size[1], round((k1 + 1) * self.ch))
+            top = min(top, self.im.size[1] - 1)
+            buf = io.BytesIO()
+            self.im.crop((0, top, self.im.size[0], max(top + 1, bot))).save(buf, "PNG", compress_level=1)
+            if len(self.bands) > 6:
+                self.bands.clear()
+            self.bands[(k0, k1)] = base64.b64encode(buf.getvalue()).decode()
+        d = self.bands[(k0, k1)]
+        parts = [d[i:i + 4096] for i in range(0, len(d), 4096)] or [""]
+        s = ""
+        for i, c in enumerate(parts):
+            ctl = f"a=T,f=100,q=2,C=1,c={self.cols},r={k1 - k0 + 1}," if i == 0 else ""
+            s += f"\033_G{ctl}m={1 if i < len(parts) - 1 else 0};{c}\033\\"
+        return s
+
+
+# ── the screen: a full-screen frame, redrawn only where it changed ───────────────────────────────────────────────
+
+class Screen:
+    def __init__(self, desk):
+        self.lock = threading.RLock()
+        self.desk = desk
+        self.tty = sys.stdout.isatty()
+        self.prev, self.prev_places = None, None
+        self.mouse_on = True
+        self.size()
+        self.images = (self.tty and not desk and os.environ.get("VC_VIEW_IMAGES", "1") != "0"
+                       and bool(os.environ.get("KONSOLE_VERSION") or os.environ.get("KITTY_WINDOW_ID")
+                                or "kitty" in os.environ.get("TERM", "")))
+        self.can_images = self.images
+
+    def mouse(self, on):
+        """Mouse reports (wheel, clicks, drags) on or off; off = the terminal's own selection."""
+        self.mouse_on = on
+        if self.tty and not self.desk:
+            sys.stdout.write("\033[?1002h\033[?1006h" if on else "\033[?1006l\033[?1002l\033[?1000l")
+            sys.stdout.flush()
+
+    def size(self):
+        try:
+            r, c, xp, yp = struct.unpack("HHHH", fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
+        except OSError:
+            r, c, xp, yp = 40, 100, 0, 0
+        self.cols, self.rows = max(30, c or 100), max(8, r or 40)
+        self.cw = xp / c if xp and c else 8.0
+        self.ch = yp / r if yp and r else 16.0
+        self.prev = None
+
+    def enter(self):
+        if self.tty:                            # own screen, no line wrap, mouse (wheel + clicks), paste, key modes
+            sys.stdout.write("\033[?1049h\033[?7l\033[2J" + ("" if self.desk else
+                             "\033[?2004h\033[>1u\033[>4;2m"))
+            sys.stdout.flush()
+            if self.mouse_on:
+                self.mouse(True)
+
+    def leave(self):
+        if self.tty:
+            sys.stdout.write("\033_Ga=d,d=A\033\\" + ("" if self.desk else
+                             "\033[<u\033[>4;0m\033[?2004l\033[?1006l\033[?1002l\033[?1000l") + "\033[?7h\033[?25h\033[?1049l")
+            sys.stdout.flush()
+
+    def draw(self, lines, cursor=None):
+        """lines: one per screen row, a string or (Img, k) = row k of a picture."""
+        if not self.tty:
+            return
+        with self.lock:
+            lines = lines[:self.rows]
+            places, y = [], 0
+            while y < len(lines):
+                it = lines[y]
+                if isinstance(it, tuple):
+                    y1 = y
+                    while (y1 + 1 < len(lines) and isinstance(lines[y1 + 1], tuple) and lines[y1 + 1][0] is it[0]
+                           and lines[y1 + 1][1] == lines[y1][1] + 1):
+                        y1 += 1
+                    places.append((it[0], it[1], lines[y1][1], y))
+                    y = y1 + 1
+                else:
+                    y += 1
+            pkey = [(id(i), i.cols, i.rows, k0, k1, y) for i, k0, k1, y in places]
+            redo = pkey != self.prev_places or self.prev is None
+            out = ["\033[?2026h\033[?25l"]
+            if self.prev is None:
+                out.append("\033[2J")
+            if redo:
+                out.append("\033_Ga=d,d=A\033\\")
+            keys = []
+            for y, it in enumerate(lines):
+                key = it if isinstance(it, str) else ("img", id(it[0]), it[1])
+                keys.append(key)
+                if self.prev is None or y >= len(self.prev) or self.prev[y] != key:
+                    out.append(f"\033[{y + 1};1H\033[2K" + (it + R if isinstance(it, str) else ""))
+            if redo:
+                for img, k0, k1, y in places:
+                    out.append(f"\033[{y + 1};{img.indent + 1}H" + img.seq(k0, k1))
+            if cursor and not self.desk:
+                out.append(f"\033[{cursor[0] + 1};{cursor[1] + 1}H\033[?25h")
+            out.append("\033[?2026l")
+            self.prev, self.prev_places = keys, pkey
+            sys.stdout.write("".join(out))
+            sys.stdout.flush()
+
+
+# ── one conversation (the agent's, or a subagent's), read from its session file ─────────────────────────────────
+
+class Transcript:
+    def __init__(self, ui, path, sub=None):
+        self.ui, self.path, self.sub = ui, path, sub        # sub = the subagent's meta (None for the agent itself)
+        self.pos = 0
+        self.entries, self.tools = [], {}
+        self.first_prompt = True
+        self.turn_start, self.turn_tokens = time.time(), 0
+        self.first_ts = self.last_ts = None
+        self.img_n, self.imgs, self.n_tools = 0, {}, 0
+        self.msg_ids = set()
+        self.tot = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0}
+        self.ctx, self.todos = 0, []
+        self.version, self.model, self.cwd = "", "", HOME
+        self.flat, self.own, self.done_n = [], [], 0        # rows of finished blocks, kept between frames
+        self.scroll, self.last_n = 0, 0                     # rows scrolled up from the bottom
+        self.img_cache = {}
+        self.det = False
+
+    # ── reading ──
+    def poll(self):
+        got = False
+        try:
+            with open(self.path) as f:
+                f.seek(self.pos)
+                while True:
+                    line = f.readline()
+                    if not line or not line.endswith("\n"):
+                        break
+                    self.pos = f.tell()
+                    try:
+                        self.add(json.loads(line))
+                        got = True
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        pass
+        except OSError:
+            pass
+        return got
+
+    def new_img(self, src):
+        self.img_n += 1
+        self.imgs[self.img_n] = src
+        return self.img_n
+
+    def add(self, d):
+        t = d.get("type")
+        msg = d.get("message") or {}
+        content = msg.get("content")
+        when = ts_of(d)
+        self.first_ts = self.first_ts or when
+        self.last_ts = when
+        if d.get("version"):
+            self.version = d["version"]
+        if d.get("cwd") and not self.sub:
+            self.cwd = d["cwd"]
+        if t == "user" and not d.get("isMeta"):
+            if isinstance(content, str):
+                self.prompt(content, when)
+                return
+            tur = d.get("toolUseResult") if isinstance(d.get("toolUseResult"), dict) else {}
+            texts, imgs = [], []
+            for b in content or []:
+                if b.get("type") == "tool_result":
+                    e = self.tools.get(b.get("tool_use_id"))
+                    if not e:
+                        continue
+                    c = b.get("content")
+                    if isinstance(c, list):
+                        new = [x["source"] for x in c if isinstance(x, dict) and x.get("type") == "image"
+                               and (x.get("source") or {}).get("type") == "base64"]
+                        e["imgs"] += new
+                        e["img_no"] += [self.new_img(s) for s in new]
+                        c = "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+                    e["res"] = clean(c)
+                    e["err"] = bool(b.get("is_error"))
+                    e["patch"] = tur.get("structuredPatch")
+                elif b.get("type") == "text":
+                    texts.append(b.get("text", ""))
+                elif b.get("type") == "image" and (b.get("source") or {}).get("type") == "base64":
+                    imgs.append(b["source"])
+            if texts and not all(x.startswith("[Request interrupted") for x in texts):
+                self.prompt("\n".join(texts), when)
+            elif texts:
+                self.entries.append({"k": "interrupted"})
+            if imgs:
+                self.entries.append({"k": "images", "imgs": imgs, "img_no": [self.new_img(s) for s in imgs]})
+        elif t == "assistant":
+            if msg.get("model") and msg["model"] != "<synthetic>":
+                self.model = msg["model"]
+            u = msg.get("usage") or {}
+            mid = msg.get("id") or d.get("uuid")
+            if mid not in self.msg_ids:
+                self.msg_ids.add(mid)
+                self.turn_tokens += int(u.get("output_tokens") or 0)
+                for k in self.tot:
+                    self.tot[k] += int(u.get(k) or 0)
+                ctx = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                        "cache_creation_input_tokens"))
+                if ctx:
+                    self.ctx = ctx
+            for b in content or []:
+                if b.get("type") == "text" and b.get("text", "").strip():
+                    self.entries.append({"k": "text", "text": b["text"].strip(), "ts": when, "model": msg.get("model")})
+                elif b.get("type") in ("thinking", "redacted_thinking"):
+                    words = (b.get("thinking") or "").strip()
+                    if self.entries and self.entries[-1]["k"] == "thinking" and not words:
+                        continue                                  # one "Thinking…" line per stretch of thought
+                    self.entries.append({"k": "thinking", "text": words})
+                elif b.get("type") == "tool_use":
+                    e = {"k": "tool", "id": b.get("id"), "name": b.get("name", ""), "inp": b.get("input") or {},
+                         "res": None, "err": False, "imgs": [], "img_no": [], "ts": when}
+                    self.tools[b.get("id")] = e
+                    self.entries.append(e)
+                    self.n_tools += 1
+                    if e["name"] == "TodoWrite":
+                        self.todos = e["inp"].get("todos") or []
+        elif t == "attachment":
+            blob = json.dumps(d.get("attachment") or {})
+            if "MESSAGE FROM THE USER" in blob:
+                m = re.search(r"MESSAGE FROM THE USER \(sent while you work\): (.*?)(?:\"|$)", blob)
+                said = m.group(1).encode().decode("unicode_escape").strip(" \\") if m else ""
+                if said:            # (its rules quote the label too: that is not a message)
+                    self.entries.append({"k": "prompt", "text": said, "told": True})
+
+    def prompt(self, text, when):
+        if text.startswith(("<command-", "<local-command", "Caveat:")):
+            return
+        if text.startswith("This session is being continued from a previous conversation"):
+            self.entries.append({"k": "end", "text": "✻ Conversation compacted · it carries on from a summary", "col": DIM})
+            return
+        if "The user's request:" in text:                 # skip the background block, keep their words
+            text = text.split("The user's request:", 1)[1].strip()
+        m = re.match(r'(?:.*\n)?The user came back to this task and said: "(.*)"\nCarry on from where you left off', text, re.S)
+        if m:
+            text = m.group(1)
+        self.entries.append({"k": "prompt", "text": text, "job": self.first_prompt})
+        self.first_prompt = False
+        self.turn_start, self.turn_tokens = when, 0
+        if not self.sub:
+            self.ui.verb = random.choice(VERBS)
+
+    # ── turning entries into rows ──
+    @property
+    def w(self):
+        return self.ui.S.cols
+
+    def running(self):
+        return not self.sub.get("finished") if self.sub else self.ui.running()
+
+    def thinking(self):
+        """Seconds the model has been thinking (no tool is running, nothing new written), or None."""
+        if not self.running() or any(e["k"] == "tool" and e["res"] is None for e in self.entries[-8:]):
+            return None
+        return max(0.0, time.time() - (self.last_ts or time.time()))
+
+    def sub_of(self, e):
+        return self.ui.sub_by_tool.get(e.get("id")) if e["k"] == "tool" and e["name"] in AGENT_TOOLS else None
+
+    def blocks(self, start):
+        """[(end, final?, kind, start)] from entry `start` on. In the normal view, read/search/shell steps in a row
+        fold into one "Read 2 files, ran 3 shell commands" line, as in Claude Code; a picture closes the group."""
+        out, i, E = [], start, self.entries
+        folds = lambda e: (e["k"] == "tool" and e["name"] in COLLAPSE and not self.ui.detail      # noqa: E731
+                           and not e.get("open"))
+        while i < len(E):
+            e = E[i]
+            if folds(e):
+                j = i                                             # (thoughts in between don't split a group)
+                while j < len(E) and (folds(E[j]) or E[j]["k"] == "thinking"):
+                    j += 1
+                    if E[j - 1].get("imgs"):
+                        break
+                while E[j - 1]["k"] == "thinking":
+                    j -= 1
+                group = [x for x in E[i:j] if x["k"] == "tool"]
+                ended = all(x["res"] is not None for x in group) and (
+                    j < len(E) or bool(group[-1]["imgs"]) or not self.running())
+                out.append((j, ended, "group", i))
+                i = j
+            elif e["k"] == "tool":
+                sub = self.sub_of(e)
+                final = bool(sub.sub.get("finished")) if sub else (e["res"] is not None or not self.running())
+                out.append((i + 1, final, "tool", i))
+                i += 1
+            else:
+                out.append((i + 1, not e.get("busy"), e["k"], i))
+                i += 1
+        return out
+
+    def header(self):
+        ui = self.ui
+        a = ui.agent or {}
+        if self.sub:
+            return [f"{CLAY}✻{R} {B}Subagent: {self.sub.get('description', '')}{R}",
+                    f"  {DIM}{self.sub.get('agentType', '')} · {model_name(self.model) or self.sub.get('model', '')} · "
+                    f"started by {a.get('title', ui.aid)} · esc to go back{R}"]
+        if ui.desk:
+            return [f"{CLAY}✻{R} {B}{a.get('title', ui.aid)}{R} {DIM}· {model_name(self.model) or a.get('model', '')}"
+                    f" · agent desk activity{R}"]
+        logo = (" ▐▛███▜▌ ", "▝▜█████▛▘", "  ▘▘ ▝▝  ")
+        info = [f"{B}Claude Code{R} {DIM}v{self.version}{R}" if self.version else f"{B}Claude Code{R}",
+                f"{DIM}{model_name(self.model) or str(a.get('model', '')).title()} · {a.get('title', ui.aid)}{R}",
+                f"{DIM}{tilde(self.cwd)} · voice agent {ui.aid} · started "
+                f"{time.strftime('%-I:%M %p', time.localtime(a.get('started') or time.time()))}{R}"]
+        return [f"{CLAY}{lg}{R}  {txt}" for lg, txt in zip(logo, info)]
+
+    def invalidate(self):
+        self.flat, self.own, self.done_n = [], [], 0
+
+    def rows(self):
+        """(lines, owners): every row of the conversation. A line is a string or (Img, k). owners[i] = what a click
+        on that row does: None, ("toggle", entry index), ("img", Img) or ("sub", Transcript)."""
+        if not self.flat:
+            self.flat = self.header()
+            self.own = [None] * len(self.flat)
+        pend, pown, blocked = [], [], False
+        for end, final, kind, start in self.blocks(self.done_n):
+            rows = self.render(start, end, kind, final)
+            e = self.entries[start]
+            sub = self.sub_of(e) if kind == "tool" else None
+            act = ("sub", sub) if sub else ("toggle", start) if kind in ("group", "tool") else None
+            if final and not blocked:
+                lines, own = self.flat, self.own
+                self.done_n = end
+            else:
+                lines, own = pend, pown
+                blocked = True
+            for r in rows:
+                if isinstance(r, Img):
+                    lines += [(r, k) for k in range(r.rows)]
+                    own += [("img", r)] * r.rows
+                else:
+                    lines.append(r)
+                    own.append(act)
+        return self.flat + pend, self.own + pown
+
+    def render(self, start, end, kind, final):
+        E = self.entries[start:end]
+        self.det = self.ui.detail or bool(E[0].get("open"))
+        if kind == "group":
+            return self.r_group([x for x in E if x["k"] == "tool"], final)
+        f = getattr(self, "r_" + E[0]["k"], None)
+        return f(E[0], final) if f else []
+
+    def r_prompt(self, e, final):
+        text = e["text"]
+        lines = text.split("\n")
+        if not self.ui.detail and len(lines) > 12:
+            text = "\n".join(lines[:12]) + f"\n… +{len(lines) - 12} lines"
+        return [""] + wrap(md(text, WHITE), self.w, first=[("❯ ", DIM)], rest=[("  ", "")], fill=PROMPT_BG)
+
+    def r_local(self, e, final):
+        if e.get("unknown"):
+            return ["", f"{AMBER}∷ {DIM}{IT}{e['unknown']}{R}"]
+        rows = [""] + wrap([(e["cmd"], WHITE)], self.w, first=[("! ", PINK)] if e.get("bash") else [("❯ ", DIM)],
+                           rest=[("  ", "")], fill=PROMPT_BG)
+        show = e["lines"] or [("(No output)" if e.get("bash") else "(nothing to show)", DIM)]
+        if e.get("bash") and not self.ui.detail and len(show) > 20:
+            show = show[:20] + [(f"… +{len(show) - 20} lines (ctrl+o to expand)", DIM)]
+        for i, (txt, sty) in enumerate(show):
+            rows += wrap([(txt, sty)], self.w - 1, first=[("  ⎿  " if i == 0 else "     ", DIM)], rest=[("     ", "")])
+        return rows
+
+    def r_text(self, e, final):
+        rows = [""]
+        if self.ui.detail and not self.ui.desk and e.get("model"):
+            tag = f"{time.strftime('%I:%M %p', time.localtime(e['ts']))} {e['model']}"
+            rows += [" " * max(0, self.w - width(tag) - 2) + DIM + tag]
+        first, fence = True, False
+        for ln in e["text"].split("\n"):
+            rest = [("  ", "")]
+            if ln.strip().startswith("```"):
+                fence = not fence
+                continue
+            if fence:
+                spans = [(ln, CODE)]
+            elif ln.startswith("UPDATE:"):
+                spans = [("🔊 ", ""), (ln[7:].strip(), GREEN)]
+            elif ln.startswith(("SPOKEN:", "NEEDS_PERMISSION:", "REASON:", "NOT_FOR_ME:", "NEEDS_AGENT")):
+                spans = [(ln, AMBER)]
+            elif re.match(r"#{1,6} ", ln):
+                spans = [(ln.lstrip("#").strip(), B + IT)]
+            else:
+                m = re.match(r"(\s*)([-*•]|\d+[.)])\s+", ln)
+                if m:                                             # a list item: later rows line up under its text
+                    lead = " " * len(m.group(1)) + ("-" if m.group(2) in "-*•" else m.group(2)) + " "
+                    spans = [(lead, "")] + md(ln[m.end():])
+                    rest = [("  " + " " * len(lead), "")]
+                else:
+                    spans = md(ln)
+            pre = [("● ", WHITE)] if first else [("  ", "")]
+            rows += wrap(spans, self.w - 1, first=pre, rest=rest)
+            first = False
+        return rows
+
+    def r_thinking(self, e, final):
+        if not self.ui.detail:                    # normal view: the spinner says when it is thinking
+            return []
+        rows = ["", f"{DIM}{IT}∴ Thinking…{R}"]
+        if e["text"]:
+            rows += wrap([(e["text"], DIM + IT)], self.w - 1, first=[("  ", "")], rest=[("  ", "")])
+        return rows
+
+    def r_interrupted(self, e, final):
+        return [f"  {DIM}⎿  Interrupted · What should Claude do instead?{R}"]
+
+    def r_images(self, e, final):
+        rows = [""]
+        for src, no in zip(e["imgs"], e["img_no"]):
+            rows += self.picture(src, no, 2)
+        return rows
+
+    def r_end(self, e, final):
+        return [""] + wrap([(e["text"], e["col"])], self.w - 1)
+
+    # tools
+    def rel(self, p):
+        p = str(p or "")
+        cwd = self.ui.t.cwd
+        base = cwd.rstrip("/") + "/"
+        return p[len(base):] if p.startswith(base) and cwd != HOME else tilde(p)
+
+    def title(self, e):
+        n, i = e["name"], e["inp"]
+        one = lambda s: str(s or "").strip().split("\n")[0]        # noqa: E731
+        if n == "Bash":
+            return "Bash", str(i.get("command") or "").strip() if self.det else one(i.get("command"))
+        if n in ("Read", "Write"):
+            return n, self.rel(i.get("file_path"))
+        if n in ("Edit", "MultiEdit"):
+            return "Update", self.rel(i.get("file_path"))
+        if n == "NotebookEdit":
+            return "Update", self.rel(i.get("notebook_path"))
+        if n in ("Grep", "Glob"):
+            a = f'pattern: "{i.get("pattern", "")}"'
+            if i.get("path"):
+                a += f', path: "{self.rel(i["path"])}"'
+            return "Search", a
+        if n == "WebFetch":
+            return "Fetch", i.get("url", "")
+        if n == "WebSearch":
+            return "Web Search", f'"{i.get("query", "")}"'
+        if n in AGENT_TOOLS:
+            return "Agent", i.get("description", "")
+        if n == "TodoWrite":
+            return "Update Todos", None
+        if n.startswith("mcp__"):
+            parts = n.split("__")
+            srv = parts[1].replace("claude_ai_", "").replace("_", " ") if len(parts) > 1 else ""
+            return f"{srv} - {parts[-1]} (MCP)", ", ".join(f"{k}: {json.dumps(v)[:60]}" for k, v in i.items())
+        if n == "SendMessage":
+            return "SendMessage", f"to: {i.get('to', '')}"
+        return n, ", ".join(f"{k}: {json.dumps(v)[:60]}" for k, v in i.items())
+
+    def r_tool(self, e, final):
+        name, arg = self.title(e)
+        sub = self.sub_of(e)
+        live = (e["res"] is None and self.running()) or bool(sub and not sub.sub.get("finished"))
+        if live:
+            dot = (WHITE if int(time.time() * 2) % 2 else DIM)
+        else:
+            dot = RED if e["err"] else GREEN if e["res"] is not None else DIM
+        head = [("● ", dot), (name, B)]
+        if arg is not None:
+            head.append((f"({arg})", ""))
+        rows = [""] + wrap(head, self.w - 1, rest=[("  ", "")])[:4 if self.ui.desk else 20 if self.det else 3]
+        return rows + (self.sub_rows(e, sub) if sub else self.result(e))
+
+    def sub_rows(self, e, sub):
+        """What a subagent is doing, under the Agent call that started it (click = open its conversation)."""
+        tools = [x for x in sub.entries if x["k"] == "tool"]
+        rows, keep = [], 12 if self.det else 3
+        sub.det = False
+        for i, x in enumerate(tools[-keep:]):
+            n, a = sub.title(x)
+            rows.append(DIM + ("  ⎿  " if i == 0 else "     ") + clip(f"{n}({a})" if a is not None else n, self.w - 8))
+        if len(tools) > keep:
+            rows.append(f"     {DIM}… +{len(tools) - keep} more tool uses (click to open){R}")
+        took = dur((sub.last_ts or 0) - (sub.first_ts or 0))
+        stats = f"{len(tools)} tool use{'s' if len(tools) != 1 else ''} · {kfmt(sub.tot['output_tokens'])} tokens · {took}"
+        if sub.sub.get("finished"):
+            rows.append(f"  {DIM}⎿  {R}Done ({stats}) {DIM}· click to open{R}")
+        else:
+            rows.append(f"  {DIM}⎿  {R}{CLAY}Running…{R} {DIM}({stats} · click to open){R}")
+        return rows
+
+    def result(self, e):
+        n, inp, res = e["name"], e["inp"], e["res"]
+        if res is None:
+            if not self.running():
+                return [f"  {DIM}⎿  No result recorded{R}"]
+            took = f" ({dur(time.time() - e['ts'])})" if time.time() - e["ts"] > 2 else ""
+            return [f"  {DIM}⎿  {'Running…' if n == 'Bash' else 'Waiting…'}{took}{R}"]
+        more = 14 if self.ui.desk else 400 if self.det else 3
+        if e["imgs"]:
+            rows = []
+            for src, no in zip(e["imgs"], e["img_no"]):
+                kb = len(src.get("data", "")) * 3 / 4 / 1024
+                rows += [f"  {DIM}⎿  {R}Read image ({kb:.1f}KB)"] + self.picture(src, no, 5)
+            return rows
+        if n == "Read" and not e["err"]:
+            return [f"  {DIM}⎿  {R}Read {B}{len(res.split(chr(10)))}{R} lines"]
+        if n in ("Edit", "MultiEdit") and not e["err"]:
+            return self.diff(e)
+        if n == "Write" and not e["err"]:
+            c = str(inp.get("content", ""))
+            return [f"  {DIM}⎿  {R}Wrote {B}{len(c.split(chr(10)))}{R} lines to {B}{self.rel(inp.get('file_path'))}{R}"] + \
+                self.lines(c, 400 if self.det else 10, num=True, lead=False)
+        if n == "TodoWrite":
+            rows = []
+            for i, t in enumerate(inp.get("todos") or []):
+                st = t.get("status")
+                box, sty = ("☒", DIM + STRIKE) if st == "completed" else ("☐", B if st == "in_progress" else "")
+                rows.append((f"  {DIM}⎿  {R}" if i == 0 else "     ") + f"{sty}{box} {clip(str(t.get('content', '')), self.w - 9)}")
+            return rows
+        if n == "ToolSearch" and not e["err"]:
+            return [f"  {DIM}⎿  {R}Loaded tools"]
+        if not res.strip():
+            return [f"  {DIM}⎿  {R}{DIM}(No content){R}"]
+        if e["err"] and not res.startswith("Error"):
+            res = "Error: " + res
+        return self.lines(res, more, err=e["err"])
+
+    def lines(self, text, keep, err=False, num=False, lead=True):
+        ls = text.split("\n")
+        rows = []
+        for i, ln in enumerate(ls[:keep]):
+            pre = f"  {DIM}⎿  {R}" if i == 0 and lead else "     "
+            if num:
+                ln = f"{i + 1:>4} {ln}"
+            rows.append(pre + (RED if err else "") + clip(ln.replace("\t", "    "), self.w - 6))
+        if len(ls) > keep:
+            rows.append(f"     {DIM}… +{len(ls) - keep} lines" + ("" if num else " (ctrl+o to expand)") + R)
+        return rows
+
+    def diff(self, e):
+        inp, out, adds, dels = e["inp"], [], 0, 0
+        if e.get("patch"):                                # Claude Code's own patch: real line numbers
+            for h in e["patch"]:
+                o, nw = int(h.get("oldStart") or 1), int(h.get("newStart") or 1)
+                for ln in h.get("lines") or []:
+                    if ln.startswith("+"):
+                        out.append(("+", nw, ln[1:]))
+                        nw += 1
+                        adds += 1
+                    elif ln.startswith("-"):
+                        out.append(("-", o, ln[1:]))
+                        o += 1
+                        dels += 1
+                    else:
+                        out.append((" ", nw, ln[1:]))
+                        o += 1
+                        nw += 1
+        else:
+            edits = inp.get("edits") or [{"old_string": inp.get("old_string", ""),
+                                          "new_string": inp.get("new_string", "")}]
+            for ed in edits:
+                a, b = str(ed.get("old_string", "")).split("\n"), str(ed.get("new_string", "")).split("\n")
+                for ln in difflib.ndiff(a, b):
+                    if ln[:2] in ("+ ", "- ", "  "):
+                        out.append((ln[0], "", ln[2:]))
+                        adds += ln[0] == "+"
+                        dels += ln[0] == "-"
+        bits = []
+        if adds:
+            bits.append(f"Added {B}{adds}{R} line{'s' if adds != 1 else ''}")
+        if dels:
+            bits.append(f"{'removed' if bits else 'Removed'} {B}{dels}{R} line{'s' if dels != 1 else ''}")
+        rows = [f"  {DIM}⎿  {R}" + (", ".join(bits) or f"Updated {B}{self.rel(inp.get('file_path'))}{R}")]
+        keep = 400 if self.det else 10
+        room = self.w - 6
+        nw_ = max([len(str(n)) for _s, n, _t in out] + [1])
+        for sign, no, ln in out[:keep]:
+            body = clip(ln.replace("\t", "    "), room - nw_ - 3)
+            num = f"{no:>{nw_}}"
+            if sign == " ":
+                rows.append(f"     {DIM}{num}{R}  {body}")
+            else:
+                col, bgc = (ADD, ADD_BG) if sign == "+" else (DEL, DEL_BG)
+                pad = " " * max(0, room - nw_ - 3 - width(body))
+                rows.append(f"     {col}{num} {sign}{DIFF_TXT}{bgc}{body}{pad}{R}")
+        if len(out) > keep:
+            rows.append(f"     {DIM}… +{len(out) - keep} lines (ctrl+o to expand){R}")
+        return rows
+
+    def r_group(self, group, final):
+        counts, order = {}, []
+        for e in group:
+            k = {"Read": "read", "Bash": "bash", "WebFetch": "fetch", "WebSearch": "web",
+                 "ToolSearch": "tools"}.get(e["name"], "search")
+            if k not in counts:
+                order.append(k)
+            counts[k] = counts.get(k, 0) + 1
+        words = {"read": ("Read", "Reading", "file", "files"), "bash": ("ran", "running", "shell command", "shell commands"),
+                 "search": ("searched for", "searching for", "pattern", "patterns"),
+                 "fetch": ("fetched", "fetching", "page", "pages"), "web": ("searched the web", "searching the web",
+                                                                             "time", "times"),
+                 "tools": ("loaded", "loading", "tool set", "tool sets")}
+        pend = next((e for e in group if e["res"] is None), None) if self.running() else None
+        if pend is not None and len(group) == 1 and pend["name"] == "Bash" and pend["inp"].get("description"):
+            took = dur(time.time() - pend["ts"])                 # one running command: its description and a clock
+            dot = WHITE if int(time.time() * 2) % 2 else DIM
+            return ["", f"{dot}●{R} " + clip(str(pend["inp"]["description"]), self.w - 12) + f" {DIM}· {took}{R}",
+                    f"  {DIM}⎿  {clip('$ ' + str(pend['inp'].get('command', '')).split(chr(10))[0], self.w - 16)} "
+                    f"({took}){R}"]
+        spans = []
+        for n, k in enumerate(order):
+            past, ing, one, many = words[k]
+            verb = ing if pend is not None else past
+            verb = verb[0].upper() + verb[1:] if n == 0 else verb.lower()
+            if n:
+                spans.append((", ", DIM))
+            spans += [(verb + " ", DIM), (str(counts[k]), DIM + B), (" " + (one if counts[k] == 1 else many), DIM)]
+        if pend is not None:
+            spans.append(("…", DIM))
+        errs = [e for e in group if e["err"]]
+        if errs and pend is None:
+            spans += [(" · ", DIM), (f"{len(errs)} failed", RED)]
+        rows = [""] + wrap(spans, self.w - 1, first=[("  ", "")], rest=[("  ", "")])
+        if pend is not None:
+            _, arg = self.title(pend)
+            arg = ("$ " if pend["name"] == "Bash" else "") + str(arg or "")
+            rows.append(f"  {DIM}⎿  {clip(arg, self.w - 6)}{R}")
+        for e in group:
+            for src, no in zip(e["imgs"], e["img_no"]):
+                rows += self.picture(src, no, 5, label=True)
+        return rows
+
+    def picture(self, src, no, indent, label=False):
+        """Rows for one picture: the real image in a terminal that can show it, else one line about it."""
+        S = self.ui.S
+        lead = f"{' ' * (indent - 3)}{DIM}⎿  {R}" if label else ""
+        if not S.images:
+            return [(lead or " " * indent) + f"{DIM}[Image #{no}]{R}"]
+        f = {"medium": 0.6, "small": 0.35}.get(self.ui.cfg.get("picture_size"), 1)
+        maxc = max(8, int((self.w - indent - 2) * f))
+        maxr = max(4, int((S.rows - 12) * f))
+        key = (no, maxc, maxr, round(S.cw, 2), round(S.ch, 2))
+        if key not in self.img_cache:
+            try:
+                raw = base64.b64decode(src["data"])
+                iw, ih = image_size(raw)
+                cols = min(maxc, max(4, math.ceil(iw / S.cw)))
+                rows = max(1, math.ceil(cols * S.cw * ih / iw / S.ch))
+                if rows > maxr:
+                    rows = maxr
+                    cols = max(4, min(maxc, math.ceil(rows * S.ch * iw / ih / S.cw)))
+                self.img_cache[key] = Img(no, raw, cols, rows, indent, S.cw, S.ch, iw, ih)
+            except Exception:                                       # noqa: BLE001 — a bad picture is a text line
+                self.img_cache[key] = None
+        img = self.img_cache[key]
+        if not img:
+            return [(lead or " " * indent) + f"{DIM}[Image #{no}]{R}"]
+        cap = f"{DIM}Image #{no} · {img.iw}×{img.ih} · click to enlarge{R}"
+        return ([lead + cap] if lead else []) + [img] + ([] if lead else [" " * indent + cap])
+
+    def text(self):
+        out = []
+        self.det = True
+        for e in self.entries:
+            k = e["k"]
+            if k == "prompt":
+                out.append("\n> " + e["text"])
+            elif k == "text":
+                out.append("\n● " + e["text"])
+            elif k == "tool":
+                name, arg_ = self.title(e)
+                out.append(f"\n● {name}" + (f"({arg_})" if arg_ is not None else ""))
+                if e["imgs"]:
+                    out.append(f"  ⎿  [{len(e['imgs'])} image(s)]")
+                elif e["res"]:
+                    ls = e["res"].split("\n")
+                    out += ["  ⎿  " + ls[0]] + ["     " + x for x in ls[1:40]]
+            elif k == "end":
+                out.append("\n" + e["text"])
+        return "\n".join(out).strip() + "\n"
+
+
+# ── the window ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+class View:
+    def __init__(self, aid, desk, path=""):
+        self.aid, self.desk = aid, desk
+        self.S = Screen(desk)
+        self.lock = threading.RLock()
+        self.dirty = threading.Event()
+        self.resized = False
+        self.detail = desk                      # ctrl+o
+        self.agent = None
+        self.verb = random.choice(VERBS)
+        self.t = Transcript(self, path)         # the agent's own conversation
+        self.cur = self.t                       # the one on screen (a subagent's while looking at one)
+        self.subs, self.sub_by_tool = {}, {}    # subagents: by agent id, by the Agent call that started them
+        self.subs_checked = 0.0
+        self.inbox = []                         # their messages it has not read yet (typed here or spoken)
+        # input
+        self.text, self.pos = "", 0
+        self.note, self.note_col, self.note_until = "", DIM, 0.0
+        self.ctrl_c = 0.0
+        self.choice = 0                         # permission box selection
+        self.last_status = None
+        self.menu_sel, self.stop_armed, self.switch_to = 0, 0.0, None
+        self.vis_own, self.bottom_clicks, self.vh = [], {}, 0
+        self.press = None
+        self.sel, self.sel_until, self.frame = None, 0.0, []   # text being selected with the mouse
+        self.dialog = None                      # an open settings / picker box
+        self.at_closed = None                   # the @ file menu was closed with Esc for this text
+        self._files = (None, [], 0.0)
+        self.cfg = dict(CFG)
+        try:
+            with open(CFG_FILE) as fh:
+                self.cfg.update({k: v for k, v in json.load(fh).items() if k in CFG})
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.S.mouse_on = bool(self.cfg["mouse"])
+        if not self.cfg["pictures"]:
+            self.S.images = False
+
+    def running(self):
+        return bool(self.agent and self.agent.get("status") in ("running", "starting"))
+
+    # ── subagents, waiting messages ──
+    def find_subs(self):
+        """Subagents live next to the session file: <session>/subagents/agent-<id>.jsonl + .meta.json"""
+        d = os.path.join(self.t.path[:-6], "subagents") if self.t.path.endswith(".jsonl") else ""
+        got = False
+        try:
+            names = [n for n in os.listdir(d) if n.endswith(".meta.json")] if d else []
+        except OSError:
+            names = []
+        for n in names:
+            sid = n[len("agent-"):-len(".meta.json")]
+            try:
+                with open(os.path.join(d, n)) as fh:
+                    meta = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            sub = self.subs.get(sid)
+            if not sub:
+                sub = self.subs[sid] = Transcript(self, os.path.join(d, f"agent-{sid}.jsonl"), sub=meta)
+                got = True
+            elif sub.sub.get("finished") != meta.get("finished"):
+                got = True
+            sub.sub = meta
+            if meta.get("toolUseId"):
+                self.sub_by_tool[meta["toolUseId"]] = sub
+        return got
+
+    def read_inbox(self):
+        """voice-control keeps what the user said to a working agent in <work>/inbox.txt until the agent has read it."""
+        work = (self.agent or {}).get("work")
+        try:
+            new = []
+            if work:
+                with open(os.path.join(work, "inbox.txt")) as fh:
+                    new = [" ".join(w.split()) for w in fh.read().split("\n\n") if w.strip()]
+        except OSError:
+            new = []
+        changed = new != self.inbox
+        self.inbox = new
+        return changed
+
+    def poll(self):
+        """Read whatever is new (agent, subagents, waiting messages). True when something changed."""
+        with self.lock:
+            got = self.t.poll()
+            if time.time() - self.subs_checked > 2:
+                self.subs_checked = time.time()
+                got = self.find_subs() or got
+            for sub in self.subs.values():
+                if sub.poll():
+                    got = True
+            return self.read_inbox() or got
+
+    def sub_list(self):
+        return sorted(self.subs.values(), key=lambda s: s.first_ts or 0)
+
+    def open_sub(self, sub):
+        self.cur = sub
+        sub.scroll = 0
+        sub.invalidate()
+
+    # ── the pinned bottom part ──
+    def spinner(self):
+        g = SPIN[int(time.time() * 8) % len(SPIN)]
+        took = dur(time.time() - self.t.turn_start)
+        th = self.t.thinking()
+        effort = str((self.agent or {}).get("effort") or "")
+        extra = ""
+        if th is not None:
+            extra = " · " + ("deep in thought" if th > 20 else "thinking") + (
+                f" with {effort} effort" if effort in ("high", "xhigh", "max") else "")
+        return (f"{CLAY}{g} {VERB}{self.verb}…{R} {DIM}({took} · ↓ {kfmt(self.t.turn_tokens)} tokens{extra}){R}")
+
+    def bottom(self):
+        """(rows, cursor (row, col) or None, {row: click action})"""
+        rows, clicks = [], {}
+        a = self.agent or {}
+        st = a.get("status")
+        w = self.S.cols
+        cur = self.cur
+        if cur.scroll > 0:
+            pill = f" ↓ Jump to bottom ({cur.scroll} lines below) "
+            clicks[len(rows)] = ("bottom",)
+            rows.append(" " * max(0, (w - len(pill)) // 2) + f"{INV}{DIM}{pill}{R}")
+        main = cur is self.t
+        if st in ("running", "starting") and main:
+            rows += ["", self.spinner()]
+        if self.desk:
+            return rows, None, clicks
+        if self.inbox and main:                           # waiting for the agent: like Claude Code's queued prompts
+            rows.append("")
+            for q in self.inbox[-4:]:
+                rows += wrap([(q, DIM)], w, first=[("❯ ", DIM)], rest=[("  ", "")], fill=PROMPT_BG)[:3]
+            n = len(self.inbox)
+            rows.append(f"  {DIM}⎿  {n} message{'s' if n != 1 else ''} queued · "
+                        + ("it reads " + ("them" if n != 1 else "it") + " after its current step · "
+                           "ctrl+enter to send now"
+                           if self.running() else "it gets " + ("them" if n != 1 else "it") + " when it starts again")
+                        + R)
+        if st == "waiting" and a.get("ask") and main:
+            rows += self.ask_box(a["ask"], clicks, len(rows))
+        if self.dialog and main:
+            return self.dialog_rows(rows, clicks)
+        menu = self.matches() if main else []
+        files = self.files() if main and not menu else []
+        if files:                                       # @ file picker
+            rows.append("")
+            self.menu_sel = min(self.menu_sel, len(files) - 1)
+            first = max(0, min(self.menu_sel - 2, len(files) - 6))
+            for i, f in enumerate(files[first:first + 6], first):
+                sel = i == self.menu_sel
+                clicks[len(rows)] = ("file", i)
+                rows.append(f"  {CODE if sel else DIM}{'❯' if sel else ' '} + {clip(f, w - 8)}{R}")
+        if menu:
+            rows.append("")
+            self.menu_sel = min(self.menu_sel, len(menu) - 1)
+            first = max(0, min(self.menu_sel - 2, len(menu) - 6))
+            shown = menu[first:first + 6]
+            pad = min(40, max(len(n) for n, _a, _d in shown) + 5)
+            q = self.text[1:].lower()
+            for i, (name, _args, desc) in enumerate(shown, first):
+                sel = i == self.menu_sel
+                col = CODE if sel else DIM
+                nm = name.replace(q, f"{B}{q}{R}{col}", 1) if q and q in name else name
+                dl = [plain(x).strip() for x in wrap([(desc, "")], max(10, w - pad - 6))]
+                if len(dl) > 2:
+                    dl = [dl[0], clip(dl[1] + " …", max(10, w - pad - 6))]
+                clicks[len(rows)] = ("menu", i)
+                rows.append(f"  {col}{'❯' if sel else ' '} /{nm}{' ' * max(1, pad - len(name) - 1)}{dl[0]}{R}")
+                for more in dl[1:]:
+                    clicks[len(rows)] = ("menu", i)
+                    rows.append(f"  {col}{' ' * (pad + 2)}{more}{R}")
+        rows.append("")
+        rows.append(RULE + "─" * w)
+        if not main:
+            inp = [f"❯ {DIM}esc to go back to the agent · wheel or PgUp/PgDn to scroll{R}"]
+        elif self.text.startswith("!"):                 # bash mode
+            inp = wrap([(self.text[1:], "")], w - 1, first=[("! ", PINK)], rest=[("  ", "")])
+        elif self.text:
+            inp = wrap([(self.text, "")], w - 1, first=[("❯ ", "")], rest=[("  ", "")])
+        else:
+            ph = ("Type your answer, or pick above" if st == "waiting" else
+                  "Message the agent (it gets it after its current step)" if self.running() else
+                  "Message the agent to pick the job back up")
+            inp = [f"❯ {DIM}{ph}{R}"]
+        top = len(rows)
+        rows += inp
+        rows.append(RULE + "─" * w)
+        now = time.time()
+        nsub = sum(1 for s in self.subs.values() if not s.sub.get("finished"))
+        if now < self.note_until:
+            foot = f"  {self.note_col}{self.note}{R}"
+        elif main and self.text.startswith("!"):
+            foot = f"  {PINK}! for bash mode{R}{DIM} · runs on your PC in {clip(tilde(self.t.cwd), 40)} · esc to cancel{R}"
+        elif not main:
+            foot = f"  {DIM}Viewing subagent: {clip(str(cur.sub.get('description', '')), w - 40)} · esc to go back{R}"
+        elif self.detail:
+            foot = f"  {DIM}Showing detailed transcript · ctrl+o to toggle{R}"
+        else:
+            foot = (f"  {AMBER}⏵⏵ auto mode on{R}{DIM}" + (" · esc to interrupt" if self.running() else "")
+                    + (f" · {nsub} subagent{'s' if nsub != 1 else ''} running (/subagents)" if nsub else "")
+                    + (" · / for commands" if not self.running() and not nsub else "") + R)
+        rows.append(foot)
+        if not main:
+            return rows, None, clicks
+        crow, ccol = self.cursor_in()
+        return rows, (top + crow, ccol), clicks
+
+    def cursor_in(self):
+        """Where the cursor goes in the wrapped input: walk the same wrap with the text up to the cursor."""
+        text, pos = (self.text[1:], max(0, self.pos - 1)) if self.text.startswith("!") else (self.text, self.pos)
+        if not text:
+            return 0, 2
+        before = wrap([(text[:pos] + "\x00", "")], self.S.cols - 1, first=[("❯ ", "")], rest=[("  ", "")])
+        return len(before) - 1, max(0, width(plain(before[-1]).replace("\x00", "")))
+
+    def ask_box(self, ask, clicks, at):
+        what, why = str(ask.get("what") or "It needs your OK"), str(ask.get("why") or "")
+        w = self.S.cols
+        rows = ["", RULE + "─" * w, f" {B}{CLAY}Permission needed{R}"]
+        rows += wrap([(what, "")], w - 2, first=[(" ", "")], rest=[(" ", "")])
+        if why:
+            rows.append(f"{RULE}{'╌' * w}{R}")
+            rows += wrap([(why, DIM)], w - 2, first=[(" ", "")], rest=[(" ", "")])
+        rows += [f"{RULE}{'╌' * w}{R}", " Do you want to proceed?"]
+        for i, opt in enumerate(("Yes", "No")):
+            sel = i == self.choice
+            clicks[at + len(rows)] = ("choice", i)
+            rows.append(f" {BLUE if sel else ''}{'❯' if sel else ' '} {i + 1}. {opt}{R}")
+        rows.append(f" {DIM}or type your answer below · esc to cancel{R}")
+        return rows
+
+    # ── drawing ──
+    def refresh(self, full=False):
+        with self.lock:
+            if full:
+                self.S.size()
+                self.t.invalidate()
+                for s in self.subs.values():
+                    s.invalidate()
+            cur = self.cur
+            bot, cursor, clicks = self.bottom()
+            cut = max(0, len(bot) - max(3, self.S.rows - 4))
+            bot = bot[cut:]
+            vh = self.S.rows - len(bot)
+            lines, own = cur.rows()
+            n = len(lines)
+            if cur.scroll > 0 and n > cur.last_n:           # reading further up: stay on the same rows
+                cur.scroll += n - cur.last_n
+            if getattr(cur, "anchor", None) is not None:    # a step was unfolded: keep the top row where it was
+                cur.scroll, cur.anchor = n - vh - cur.anchor, None
+            cur.last_n = n
+            cur.scroll = max(0, min(cur.scroll, n - vh))
+            start = max(0, n - vh - cur.scroll)
+            vis, vown = lines[start:start + vh], own[start:start + vh]
+            pad = vh - len(vis)
+            self.vis_own, self.vh, self.vis_start = vown + [None] * pad, vh, start
+            self.bottom_clicks = {vh + k - cut: v for k, v in clicks.items()}
+            frame = vis + [""] * pad + bot
+            self.frame = frame
+            if self.sel and self.sel_until and time.time() > self.sel_until:
+                self.sel, self.sel_until = None, 0.0
+            if self.sel:
+                (x0, y0), (x1, y1) = sorted(self.sel, key=lambda q: (q[1], q[0]))
+                frame = list(frame)
+                for y in range(y0, min(y1, len(frame) - 1) + 1):
+                    if isinstance(frame[y], str):
+                        frame[y] = hilite(frame[y], x0 if y == y0 else 0, x1 + 1 if y == y1 else 10 ** 6)
+            self.S.draw(frame, (vh + cursor[0] - cut, cursor[1]) if cursor else None)
+
+    def scroll_by(self, n):
+        self.cur.scroll = max(0, self.cur.scroll + n)
+
+    def status(self, a):
+        old = self.last_status
+        self.agent = a
+        st = a.get("status")
+        if st == old:
+            return
+        if st != "waiting":
+            self.choice = 0
+        if st in ("done", "failed", "stopped"):
+            took = dur((a.get("ended") or time.time()) - (a.get("started") or time.time()))
+            at = time.strftime("%-I:%M %p", time.localtime(a.get("ended") or time.time()))
+            text, col = {"done": (f"✻ {random.choice(DONE_VERBS)} for {took} · done {at}", DIM),
+                         "failed": (f"✻ Failed after {took} · {at}", RED),
+                         "stopped": (f"✻ Stopped after {took} · {at}", DIM)}[st]
+            self.t.entries.append({"k": "end", "text": text, "col": col})
+            if st == "failed" and a.get("spoken"):
+                self.t.entries.append({"k": "end", "text": a["spoken"], "col": RED})
+        self.last_status = st
+
+    def animating(self):
+        return (self.running() or bool(self.sel) or any(not s.sub.get("finished") for s in self.subs.values())
+                or bool(self.note and time.time() > self.note_until))
+
+    # ── typing ──
+    def say(self, text, col=DIM, secs=4.0):
+        self.note, self.note_col, self.note_until = text, col, time.time() + secs
+
+    def send(self, text, now=False):
+        r = daemon({"op": "agent_tell", "id": self.aid, "text": text, "now": now})
+        if r.get("ok"):
+            self.say("✓ " + r.get("say", "Sent."), GREEN)
+            self.cur.scroll = 0
+            self.read_inbox()
+        else:
+            self.say("✕ Couldn't reach voice-control.", RED, 6)
+
+    def send_queued(self):
+        r = daemon({"op": "agent_send_queued", "id": self.aid})
+        if r.get("ok") and r.get("how") == "interrupted":
+            self.say("✓ " + r.get("say", "Sent now."), GREEN)
+            self.cur.scroll = 0
+            self.read_inbox()
+        elif r.get("ok"):
+            self.say(r.get("say", "Nothing queued."), DIM)
+            self.read_inbox()
+        else:
+            self.say("✕ Couldn't reach voice-control (it may need a restart for ctrl+enter on queued messages).", RED, 6)
+
+    def submit(self, now=False):
+        files = self.files()
+        if files and not now:                             # Enter with the @ menu open picks the file
+            return self.pick_file(files[min(self.menu_sel, len(files) - 1)])
+        if self.text.startswith("!"):
+            cmd = self.text[1:].strip()
+            self.text, self.pos = "", 0
+            self.t.scroll = 0
+            return self.shell(cmd) if cmd else None
+        if self.text.lstrip().startswith("/"):
+            m = self.matches()
+            if m and " " not in self.text.strip() and self.text.strip()[1:] != m[self.menu_sel][0]:
+                self.text = "/" + m[self.menu_sel][0]
+            cmd = self.text.strip()
+            self.text, self.pos, self.menu_sel = "", 0, 0
+            self.t.scroll = 0
+            return self.slash(cmd)
+        text = " ".join(self.text.split())
+        self.text, self.pos = "", 0
+        a = self.agent or {}
+        if a.get("status") == "waiting" and not text:
+            text = "yes" if self.choice == 0 else "no"
+        if not text and now and self.inbox and self.running():
+            return self.send_queued()                     # Ctrl+Enter on an empty box: the queued messages go now
+        if text:
+            self.send(text, now=now and self.running())
+
+    def escape(self):
+        a = self.agent or {}
+        if self.cur is not self.t:                        # looking at a subagent: back to the agent
+            self.cur = self.t
+            return
+        if self.dialog:
+            self.dialog = None
+            return
+        if self.files():                                  # Esc closes the @ menu and keeps the text
+            self.at_closed = self.text
+            return
+        if self.text.lstrip().startswith(("/", "!")):     # Esc closes the command menu / bash mode, like Claude Code
+            self.text, self.pos = "", 0
+            return
+        if a.get("status") == "waiting":
+            if self.text.strip():
+                self.submit()
+            else:
+                self.send("no")
+            return
+        if self.running():
+            text = " ".join(self.text.split()) or ("Stop what you're doing (I pressed Esc). Don't carry on with that "
+                                                   "step: tell me in one short line where you got to, then wait for "
+                                                   "my next message.")
+            self.text, self.pos = "", 0
+            self.send(text, now=True)
+            return
+        if self.text:
+            self.text, self.pos = "", 0
+
+    # ── ! shell mode, @ files ──
+    def shell(self, cmd):
+        """!command: run it on the user's PC in the agent's folder and show what it printed (the agent is not told)."""
+        e = {"k": "local", "cmd": cmd, "bash": True, "busy": True, "lines": [("Running…", DIM)]}
+        self.t.entries.append(e)
+        cwd = self.t.cwd if os.path.isdir(self.t.cwd) else HOME
+
+        def run():
+            try:
+                r = subprocess.run(["bash", "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, errors="replace", timeout=120)
+                out, code = r.stdout, r.returncode
+            except subprocess.TimeoutExpired as ex:
+                out, code = (ex.stdout or b"").decode("utf-8", "replace") if isinstance(ex.stdout, bytes) else \
+                    (ex.stdout or ""), "it was stopped after 2 minutes"
+            except OSError as ex:
+                out, code = str(ex), 1
+            lines = [(ln, "") for ln in plain(out).rstrip("\n").split("\n")[:400] if out.strip()]
+            if code:
+                lines.append((f"Exit code {code}" if isinstance(code, int) else f"Error: {code}", RED))
+            with self.lock:
+                e["lines"], e["busy"] = lines, False
+            self.dirty.set()
+        threading.Thread(target=run, daemon=True).start()
+
+    def files(self):
+        """Files matching the @word being typed (in the agent's folder), for the picker above the input."""
+        if self.cur is not self.t or self.text.startswith(("/", "!")) or self.at_closed == self.text:
+            return []
+        m = re.search(r"(?:^|\s)@([^\s@]*)$", self.text[:self.pos])
+        if not m:
+            return []
+        tok = m.group(1)
+        if self._files[0] == (tok, self.t.cwd) and time.time() - self._files[2] < 3:
+            return self._files[1]
+        d, pre = os.path.split(tok)
+        full = os.path.expanduser(d) if d.startswith(("~", "/")) else os.path.join(self.t.cwd, d)
+        try:
+            names = sorted(os.listdir(full), key=str.lower)
+        except OSError:
+            names = []
+        out, low = [], pre.lower()
+        for starts in (True, False):
+            for n in names:
+                if n.startswith(".") and not pre.startswith("."):
+                    continue
+                if (n.lower().startswith(low) if starts else low in n.lower() and not n.lower().startswith(low)):
+                    out.append(os.path.join(d, n) + ("/" if os.path.isdir(os.path.join(full, n)) else ""))
+        self._files = ((tok, self.t.cwd), out[:40], time.time())
+        return out[:40]
+
+    def pick_file(self, path):
+        m = re.search(r"@([^\s@]*)$", self.text[:self.pos])
+        if not m:
+            return
+        new = path + ("" if path.endswith("/") else " ")     # a folder: keep going into it
+        self.text = self.text[:m.start(1)] + new + self.text[self.pos:]
+        self.pos = m.start(1) + len(new)
+        self.menu_sel = 0
+
+    # ── settings and pickers ──
+    def dialog_rows(self, rows, clicks):
+        d = self.dialog
+        w = self.S.cols
+        rows += ["", RULE + "─" * w, f" {B}{CLAY}{d['title']}{R}", ""]
+        pad = max(len(r["label"]) for r in d["rows"]) + 4
+        for i, r in enumerate(d["rows"]):
+            sel = i == d["sel"]
+            clicks[len(rows)] = ("dialog", i)
+            rows.append(f" {CODE if sel else ''}{'❯' if sel else ' '} {r['label']:<{pad}}{R}"
+                        f"{CODE if sel else DIM}{clip(str(r['value']()), max(8, w - pad - 6))}{R}")
+        rows += ["", f" {DIM}{d['hint']}{R}"]
+        return rows, None, clicks
+
+    def dialog_act(self, step=1):
+        d = self.dialog
+        if d:
+            d["rows"][d["sel"]]["act"](step)
+
+    def save_cfg(self):
+        try:
+            os.makedirs(os.path.dirname(CFG_FILE), exist_ok=True)
+            with open(CFG_FILE, "w") as fh:
+                json.dump(self.cfg, fh, indent=1)
+        except OSError:
+            pass
+
+    def agent_set(self, key, value):
+        r = daemon({"op": "agent_set", "id": self.aid, key: value, "via": "watch window"})
+        if r.get("ok"):
+            self.agent = dict(self.agent or {}, **{key: r[key]})
+            self.say(f"✓ {key.title()} set to {r[key]}" + (": used from its next run" if self.running() else ""), GREEN, 5)
+        else:
+            self.say("✕ " + self.set_error(r), RED, 6)
+        return bool(r.get("ok"))
+
+    def c_config(self, cmd, arg):
+        a = lambda: self.agent or {}                                  # noqa: E731
+
+        def cycle(key, opts):
+            def act(step):
+                cur = str(a().get(key) or ("medium" if key == "effort" else ""))
+                self.agent_set(key, opts[((opts.index(cur) if cur in opts else -1) + step) % len(opts)])
+            return act
+
+        def flip(key, opts=(True, False)):
+            def act(step):
+                self.cfg[key] = opts[(opts.index(self.cfg[key]) + step) % len(opts)] if self.cfg[key] in opts else opts[0]
+                self.S.images = self.S.can_images and bool(self.cfg["pictures"])
+                if key == "mouse":
+                    self.S.mouse(bool(self.cfg["mouse"]))
+                self.save_cfg()
+                self.t.invalidate()
+                self.S.prev = None
+            return act
+
+        def detail(step):
+            self.detail = not self.detail
+            self.t.invalidate()
+        onoff = lambda v: "on" if v else "off"                        # noqa: E731
+        self.dialog = {"title": "Settings", "sel": 0,
+                       "hint": "↑↓ to move · Enter/Space or ←→ to change · Esc to close",
+                       "rows": [
+            {"label": "Model", "value": lambda: f"{a().get('model')}  (the agent's next run)", "act": cycle("model", MODELS)},
+            {"label": "Effort", "value": lambda: f"{a().get('effort') or 'medium'}  (the agent's next run)",
+             "act": cycle("effort", EFFORTS)},
+            {"label": "Detailed transcript", "value": lambda: onoff(self.detail) + "  (ctrl+o)", "act": detail},
+            {"label": "Pictures", "value": lambda: onoff(self.cfg["pictures"]) + (
+                "" if self.S.can_images else "  (this terminal can't show them)"), "act": flip("pictures")},
+            {"label": "Picture size", "value": lambda: self.cfg["picture_size"],
+             "act": flip("picture_size", ("large", "medium", "small"))},
+            {"label": "Mouse", "value": lambda: "on  (wheel, click, drag to copy)" if self.cfg["mouse"] else
+             "off  (the terminal's own selection; scroll with PgUp/PgDn)", "act": flip("mouse")}]}
+
+    def picker(self, key, opts, title):
+        cur = str((self.agent or {}).get(key) or "")
+
+        def choose(o):
+            def act(step):
+                self.dialog = None
+                self.agent_set(key, o)
+            return act
+        self.dialog = {"title": title, "sel": opts.index(cur) if cur in opts else 0,
+                       "hint": "↑↓ to move · Enter to pick · Esc to cancel",
+                       "rows": [{"label": f"{i}. {o.title() if key == 'model' else o}",
+                                 "value": (lambda o=o: "✔ now" if str((self.agent or {}).get(key) or "") == o else ""),
+                                 "act": choose(o)} for i, o in enumerate(opts, 1)]}
+
+    # ── mouse ──
+    def selection_text(self):
+        (x0, y0), (x1, y1) = sorted(self.sel, key=lambda q: (q[1], q[0]))
+        out = []
+        for y in range(y0, y1 + 1):
+            ln = self.frame[y] if y < len(self.frame) else ""
+            out.append(cells(plain(ln) if isinstance(ln, str) else "", x0 if y == y0 else 0,
+                             x1 + 1 if y == y1 else 10 ** 6).rstrip())
+        return "\n".join(out)
+
+    def copy_selection(self):
+        text = self.selection_text()
+        self.sel_until = time.time() + 1.2
+        if not text.strip():
+            return
+        try:
+            subprocess.run(["wl-copy"], input=text, text=True, timeout=5, check=True)
+            self.say(f"Copied {len(text)} characters", DIM, 2.5)
+        except (OSError, subprocess.SubprocessError):
+            self.say("Couldn't copy (wl-copy failed).", RED)
+
+    def open_image(self, img):
+        """The picture at full size in the user's image viewer (its own scope, so closing this window leaves it open)."""
+        d = os.path.join(RUN, "view")
+        os.makedirs(d, exist_ok=True)
+        ext = "png" if img.raw[:4] == b"\x89PNG" else "jpg"
+        path = os.path.join(d, f"{self.aid}-{'sub-' if self.cur.sub else ''}image-{img.no}.{ext}")
+        with open(path, "wb") as f:
+            f.write(img.raw)
+        try:
+            subprocess.Popen(["systemd-run", "--user", "--scope", "--collect", "-q", "xdg-open", path],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            self.say(f"Opened image #{img.no} ({img.iw}×{img.ih})", DIM, 3)
+        except OSError:
+            self.say("Couldn't open the image viewer.", RED)
+
+    def click(self, x, y):
+        act = self.bottom_clicks.get(y) if y >= self.vh else (self.vis_own[y] if y < len(self.vis_own) else None)
+        if not act:
+            return
+        kind = act[0]
+        if kind == "img":
+            self.open_image(act[1])
+        elif kind == "sub":
+            self.open_sub(act[1])
+        elif kind == "toggle":
+            E, i = self.cur.entries, act[1]
+            if i < len(E) and E[i]["k"] == "tool":
+                new = not E[i].get("open")
+                E[i]["open"] = new
+                j = i + 1                                         # a folded group opens (and closes) as one
+                while E[i]["name"] in COLLAPSE and not E[j - 1].get("imgs") and j < len(E) and (
+                        E[j]["k"] == "thinking" or (E[j]["k"] == "tool" and E[j]["name"] in COLLAPSE
+                                                    and bool(E[j].get("open")) != new)):
+                    if E[j]["k"] == "tool":
+                        E[j]["open"] = new
+                    j += 1
+                self.cur.anchor = getattr(self, "vis_start", 0)
+                self.cur.invalidate()
+        elif kind == "bottom":
+            self.cur.scroll = 0
+        elif kind == "choice":
+            self.choice = act[1]
+            self.text = ""
+            self.submit()
+        elif kind == "menu":
+            self.menu_sel = act[1]
+            self.submit()
+        elif kind == "file":
+            self.menu_sel = act[1]
+            self.submit()
+        elif kind == "dialog" and self.dialog:
+            self.dialog["sel"] = min(act[1], len(self.dialog["rows"]) - 1)
+            self.dialog_act(1)
+
+    # ── slash commands ──
+    def skills(self):
+        """The user's own skills and commands (~/.claude/skills, ~/.claude/commands): sent to the agent to run."""
+        if time.time() - getattr(self, "_skills_at", 0) < 15:
+            return self._skills
+        out = []
+        for base, kind in ((os.path.expanduser("~/.claude/skills"), "skill"),
+                           (os.path.expanduser("~/.claude/commands"), "command")):
+            try:
+                names = sorted(os.listdir(base))
+            except OSError:
+                continue
+            for n in names:
+                f = os.path.join(base, n, "SKILL.md") if kind == "skill" else os.path.join(base, n)
+                if kind == "command" and not n.endswith(".md"):
+                    continue
+                try:
+                    with open(f) as fh:
+                        m = re.search(r"^description:\s*(.+)$", fh.read(4000), re.M)
+                except OSError:
+                    continue
+                desc = m.group(1).strip().strip("\"'") if m else ""
+                out.append((n[:-3] if kind == "command" else n, "", desc or kind))
+        self._skills, self._skills_at = out, time.time()
+        return out
+
+    def matches(self):
+        t = self.text
+        if not t.startswith("/") or " " in t or "\n" in t:
+            return []
+        q = t[1:].lower()
+        allc = [(n, a, d) for n, a, d, _ in SLASH] + self.skills()
+        first = [c for c in allc if c[0].startswith(q)]
+        return first + [c for c in allc if q and q in c[0] and c not in first]
+
+    def local(self, cmd, lines):
+        self.t.entries.append({"k": "local", "cmd": cmd, "lines": lines})
+
+    def slash(self, cmd):
+        name, _, arg = cmd[1:].partition(" ")
+        name, arg = name.lower(), arg.strip()
+        for n, _a, _d, fn in SLASH:
+            if n == name:
+                return getattr(self, "c_" + fn)(cmd, arg)
+        if name in NOT_HERE:
+            return self.local(cmd, [(f"/{name} isn't available while watching a voice agent: {NOT_HERE[name]}", DIM)])
+        if any(n == name for n, _a, _d in self.skills()):
+            words = f"Run my /{name} skill now (use the Skill tool, skill \"{name}\"" + (f", args: {arg}" if arg else "") + ")."
+            self.local(cmd, [(f"Sent to the agent: it runs /{name}" + (" after its current step" if self.running() else ""), DIM)])
+            return self.send(words)
+        self.t.entries.append({"k": "local", "unknown": f"Unknown command: /{name}"})
+
+    def c_help(self, cmd, arg):
+        rows = [("Commands (Tab completes, ↑↓ pick, Enter runs):", B)]
+        rows += [(f"/{n}" + (f" {a}" if a else "") + f"  —  {d}", "") for n, a, d, _ in SLASH]
+        sk = self.skills()
+        if sk:
+            rows += [("Your skills (sent to the agent to run):", B)] + [(f"/{n}  —  {d}", DIM) for n, _a, d in sk]
+        rows += [("Keys: Enter = after its current step · Esc = interrupt now · Shift+Enter = new line · "
+                  "ctrl+o = details · ctrl+c twice = close", DIM),
+                 ("Mouse: wheel or PgUp/PgDn scroll · click a picture to open it big · click a folded step to unfold "
+                  "it · click an Agent call to watch that subagent · drag to select text (it is copied when you let "
+                  "go)", DIM),
+                 ("Also: !command runs a shell command on your PC in the agent's folder · @ picks a file name · "
+                  "/config for settings", DIM)]
+        self.local(cmd, rows)
+
+    def c_exit(self, cmd, arg):
+        self.switch_to = ""
+
+    def c_clear(self, cmd, arg):
+        self.t.entries[:] = [e for e in self.t.entries if e["k"] == "tool" and e["res"] is None]
+        self.t.invalidate()
+        self.say("Screen cleared (the agent still remembers everything)", DIM)
+
+    def c_status(self, cmd, arg):
+        a = self.agent or {}
+        rows = [(f"{a.get('title', '')}  ·  agent {self.aid}", B),
+                (f"Status: {a.get('status')}" + (f" (pid {a.get('pid')})" if a.get("pid") else ""), ""),
+                (f"Model: {model_name(self.t.model) or a.get('model')}  ·  next run: {a.get('model')}, effort "
+                 f"{a.get('effort') or 'medium'}", ""),
+                (f"Session: {a.get('session')}", DIM), (f"Folder: {tilde(a.get('cwd') or self.t.cwd)}", DIM),
+                (f"Started {time.strftime('%-I:%M %p', time.localtime(a.get('started') or time.time()))}"
+                 + (f", ended {time.strftime('%-I:%M %p', time.localtime(a['ended']))}" if a.get("ended") else ""), DIM)]
+        if a.get("desk"):
+            rows.append((f"Agent desk {a['desk']}  (/desk shows it)", DIM))
+        if self.subs:
+            rows.append((f"Subagents: {len(self.subs)} ({sum(1 for s in self.subs.values() if not s.sub.get('finished'))}"
+                         " running)  (/subagents)", DIM))
+        if a.get("where"):
+            rows.append(("Worked on: " + ", ".join(map(str, a["where"]))[:300], DIM))
+        if a.get("his_screen") in (True, "True"):
+            rows.append(("Allowed to click/type on your screens", AMBER))
+        self.local(cmd, rows)
+
+    def c_model(self, cmd, arg):
+        a = self.agent or {}
+        if not arg:
+            return self.picker("model", MODELS, "Select model (used from the agent's next run)")
+        r = daemon({"op": "agent_set", "id": self.aid, "model": arg.split()[0], "via": "watch window"})
+        if not r.get("ok"):
+            return self.local(cmd, [(self.set_error(r), RED)])
+        self.agent = dict(a, model=r["model"])
+        self.local(cmd, [(f"Set model to {r['model'].title()}", GREEN)] + self.next_run_note(r["status"]))
+
+    def c_effort(self, cmd, arg):
+        a = self.agent or {}
+        if not arg:
+            return self.picker("effort", EFFORTS, "Select effort (used from the agent's next run)")
+        r = daemon({"op": "agent_set", "id": self.aid, "effort": arg.split()[0], "via": "watch window"})
+        if not r.get("ok"):
+            return self.local(cmd, [(self.set_error(r), RED)])
+        self.agent = dict(a, effort=r["effort"])
+        self.local(cmd, [(f"Set effort to {r['effort']}", GREEN)] + self.next_run_note(r["status"]))
+
+    @staticmethod
+    def set_error(r):
+        if r.get("error") == "unknown op":
+            return "voice-control needs a restart before this works (it was started before this command existed)."
+        return r.get("error") or "Couldn't reach voice-control."
+
+    @staticmethod
+    def next_run_note(status):
+        if status in ("running", "starting"):
+            return [("It's mid-run: this applies from its next run. Press Esc (with a message) to switch now.", DIM)]
+        return [("Applies when it next runs (send it a message to pick the job back up).", DIM)]
+
+    def c_cost(self, cmd, arg):
+        t = self.t.tot
+        rows = [(f"This agent so far: {kfmt(t['output_tokens'])} output · {kfmt(t['input_tokens'])} input · "
+                 f"{kfmt(t['cache_read_input_tokens'])} cache read · {kfmt(t['cache_creation_input_tokens'])} "
+                 f"cache write tokens", "")]
+        if self.subs:
+            rows.append((f"Its {len(self.subs)} subagents: "
+                         f"{kfmt(sum(s.tot['output_tokens'] for s in self.subs.values()))} output tokens", ""))
+        self.local(cmd, rows + [("It's on your Claude plan (no per-token bill): /usage shows the plan limits.", DIM)])
+
+    def c_context(self, cmd, arg):
+        big = 200_000
+        while self.t.ctx > big:
+            big *= 2
+        pct = min(100, round(self.t.ctx * 100 / big))
+        bar = "█" * (pct // 5) + "░" * (20 - pct // 5)
+        self.local(cmd, [("Context usage", B),
+                         (f"{bar}  {self.t.ctx / 1000:.1f}k tokens in its context (about {pct}% of {big // 1000}k)", ""),
+                         ("Claude Code compacts it by itself when it gets full.", DIM)])
+
+    def c_usage(self, cmd, arg):
+        u = (daemon({"op": "usage"}) or {}).get("usage") or {}
+        rows = []
+        for r in ((u.get("limits") or {}).get("rows") or []):
+            used = int(r.get("used") or 0)
+            rows.append((f"{r.get('name', ''):<20} {'█' * (used // 5)}{'░' * (20 - used // 5)} {used}% used"
+                         + (f" · resets {r['resets']}" if r.get("resets") else ""), ""))
+        if (u.get("limits") or {}).get("warning"):
+            rows.append((u["limits"]["warning"], AMBER))
+        self.local(cmd, rows or [("Couldn't get usage from voice-control.", RED)])
+
+    def c_todos(self, cmd, arg):
+        rows = []
+        for t in self.t.todos:
+            st = t.get("status")
+            rows.append((("☒ " if st == "completed" else "☐ ") + str(t.get("content", "")),
+                         DIM + STRIKE if st == "completed" else B if st == "in_progress" else ""))
+        self.local(cmd, rows or [("No todos yet", DIM)])
+
+    def c_agents(self, cmd, arg):
+        st = daemon({"op": "state"}).get("agents") or []
+        rows = []
+        for a in st[:20]:
+            col = {"running": CLAY, "starting": CLAY, "waiting": AMBER, "failed": RED}.get(a["status"], DIM)
+            rows.append((f"{a['id']}  {a['status']:<8}  {a['title'][:60]}" + ("   ← this window" if a["id"] == self.aid
+                                                                              else ""), col))
+        rows.append(("/resume <id or words> switches this window to another agent · /subagents lists this agent's "
+                     "own helpers", DIM))
+        self.local(cmd, rows)
+
+    def c_subagents(self, cmd, arg):
+        subs = self.sub_list()
+        if not subs:
+            return self.local(cmd, [("This agent hasn't started any subagents.", DIM)])
+        if arg:
+            q = arg.lower()
+            hit = (subs[int(q) - 1] if q.isdigit() and 0 < int(q) <= len(subs) else
+                   next((s for s in subs if q in str(s.sub.get("description", "")).lower()), None))
+            if not hit:
+                return self.local(cmd, [(f"No subagent matches \"{arg}\"", RED)])
+            return self.open_sub(hit)
+        rows = []
+        for i, s in enumerate(subs, 1):
+            fin = s.sub.get("finished")
+            rows.append((f"{i}. {'done   ' if fin else 'running'}  {s.sub.get('description', '')}  ·  {s.n_tools} tool "
+                         f"uses · {kfmt(s.tot['output_tokens'])} tokens · "
+                         f"{dur((s.last_ts or 0) - (s.first_ts or 0))}", DIM if fin else CLAY))
+        rows.append(("/subagents <number> opens one (or click its Agent line); Esc comes back", DIM))
+        self.local(cmd, rows)
+
+    def c_image(self, cmd, arg):
+        t = self.t
+        if not t.imgs:
+            return self.local(cmd, [("No pictures yet.", DIM)])
+        no = int(arg) if arg.isdigit() else t.img_n
+        src = t.imgs.get(no)
+        if not src:
+            return self.local(cmd, [(f"No image #{arg} (there are {t.img_n}).", RED)])
+        try:
+            raw = base64.b64decode(src["data"])
+            iw, ih = image_size(raw)
+        except Exception:                                           # noqa: BLE001
+            return self.local(cmd, [("That picture can't be read.", RED)])
+        self.open_image(Img(no, raw, 1, 1, 0, 8, 16, iw, ih))
+        self.local(cmd, [(f"Opened image #{no} ({iw}×{ih}) in your image viewer", DIM)])
+
+    def c_resume(self, cmd, arg):
+        st = daemon({"op": "state"}).get("agents") or []
+        if not arg:
+            return self.c_agents(cmd, arg)
+        q = arg.lower()
+        hit = next((a for a in st if a["id"] == q), None) or next((a for a in st if q in a["title"].lower()), None)
+        if not hit:
+            return self.local(cmd, [(f"No agent matches \"{arg}\"  ·  /agents lists them", RED)])
+        self.switch_to = hit["id"]
+
+    def c_stop(self, cmd, arg):
+        if time.time() - self.stop_armed > 10:
+            self.stop_armed = time.time()
+            return self.local(cmd, [("Stop this agent for good? Type /stop again within 10 s to confirm.", AMBER)])
+        self.stop_armed = 0
+        r = daemon({"op": "agent_stop", "id": self.aid, "via": "watch window /stop"})
+        self.local(cmd, [("Stopped." if r.get("ok") else "Couldn't reach voice-control.", GREEN if r.get("ok") else RED)])
+
+    def c_desk(self, cmd, arg):
+        a = self.agent or {}
+        if not a.get("desk"):
+            return self.local(cmd, [("This agent has no desk.", DIM)])
+        how = "hide" if arg.startswith("hide") else "show"
+        env = dict(os.environ, VC_DESK=str(a["desk"]))
+        env.pop("VC_AGENT_WORK", None)
+        try:
+            r = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "vc-desk"), how], env=env,
+                               capture_output=True, text=True, timeout=60)
+            ok, err = r.returncode == 0, r.stderr.strip()[-200:]
+        except (OSError, subprocess.SubprocessError) as ex:
+            ok, err = False, str(ex)
+        self.local(cmd, [(f"Desk {a['desk']}: " + ("shown on your left monitor" if how == "show" else "hidden")
+                          if ok else (err or "failed"), "" if ok else RED)])
+
+    def c_export(self, cmd, arg):
+        a = self.agent or {}
+        slug = re.sub(r"[^a-z0-9]+", "-", str(a.get("title", "agent")).lower()).strip("-")[:40]
+        path = os.path.expanduser(arg) if arg else os.path.expanduser(
+            f"~/Downloads/agent-{slug}-{self.aid}-{time.strftime('%Y%m%d-%H%M')}.txt")
+        try:
+            with open(path, "w") as f:
+                f.write(self.t.text())
+            self.local(cmd, [(f"Saved the conversation to {tilde(path)}", GREEN)])
+        except OSError as ex:
+            self.local(cmd, [(f"Couldn't save: {ex}", RED)])
+
+    def c_copy(self, cmd, arg):
+        last = next((e["text"] for e in reversed(self.t.entries) if e["k"] == "text"), "")
+        if not last:
+            return self.local(cmd, [("No reply to copy yet.", DIM)])
+        try:
+            subprocess.run(["wl-copy"], input=last, text=True, timeout=5, check=True)
+            self.local(cmd, [(f"Copied its last reply ({len(last)} characters)", GREEN)])
+        except (OSError, subprocess.SubprocessError):
+            self.local(cmd, [("Couldn't copy (wl-copy failed).", RED)])
+
+    # ── keys ──
+    def keys(self):
+        import select
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        new = termios.tcgetattr(fd)
+        new[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG | termios.IEXTEN)
+        new[0] &= ~(termios.IXON | termios.ICRNL)
+        new[6][termios.VMIN], new[6][termios.VTIME] = 1, 0
+        termios.tcsetattr(fd, termios.TCSADRAIN, new)
+        try:
+            buf = b""
+            while True:
+                if not select.select([fd], [], [], 0.5)[0]:
+                    continue
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    return
+                buf += chunk
+                if buf == b"\x1b" and select.select([fd], [], [], 0.05)[0]:
+                    buf += os.read(fd, 65536)
+                data, buf = buf.decode("utf-8", "replace"), b""
+                with self.lock:
+                    quit_ = self.handle(data)
+                self.dirty.set()
+                if quit_:
+                    return
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+    SUBMIT_NOW = ("\x1b[13;5u", "\x1b[27;5;13~", "\x1b\r", "\x1b[13;3u", "\x1b[27;3;13~")
+    NEWLINE = ("\x1bOM", "\x1b[13;2u", "\x1b[27;2;13~", "\n")
+    MOUSE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
+    SCROLL_KEYS = {"\x1b[5~": "pgup", "\x1b[6~": "pgdn", "\x1b[1;2A": "up", "\x1b[1;2B": "down",
+                   "\x1b[1;5H": "top", "\x1b[1;5F": "end", "\x1b[5;5~": "top", "\x1b[6;5~": "end"}
+
+    def handle(self, data):
+        i = 0
+        main = self.cur is self.t
+        waiting = (self.agent or {}).get("status") == "waiting"
+        while i < len(data):
+            rest = data[i:]
+            m = self.MOUSE.match(rest)
+            if m:
+                b, x, y, up = int(m.group(1)), int(m.group(2)) - 1, int(m.group(3)) - 1, m.group(4) == "m"
+                i += len(m.group())
+                if b & 64:                                       # wheel
+                    self.sel = None
+                    self.scroll_by(-3 if b & 1 else 3)
+                elif b & 3 == 0:
+                    if b & 32:                                   # dragging: select text
+                        if self.press and (x, y) != self.press:
+                            self.sel, self.sel_until = (self.press, (x, y)), 0.0
+                    elif not up:
+                        self.press, self.sel = (x, y), None
+                    elif self.sel:                               # let go: copy it, like Claude Code
+                        self.press = None
+                        self.copy_selection()
+                    elif self.press and self.press[1] == y:
+                        self.press = None
+                        self.click(x, y)
+                        main = self.cur is self.t
+                        if self.switch_to is not None:
+                            return True
+                continue
+            sk = next((k for k in self.SCROLL_KEYS if rest.startswith(k)), None)
+            if sk:
+                page = max(3, self.vh - 2)
+                self.scroll_by({"pgup": page, "pgdn": -page, "up": 1, "down": -1, "top": 10 ** 9,
+                                "end": -10 ** 9}[self.SCROLL_KEYS[sk]])
+                i += len(sk)
+                continue
+            if rest.startswith("\x1b[200~"):                     # a paste: one block, newlines kept as text
+                end = rest.find("\x1b[201~")
+                pasted = rest[6:end if end >= 0 else None].replace("\r\n", "\n").replace("\r", "\n")
+                if main and not self.dialog:
+                    self.text = self.text[:self.pos] + pasted + self.text[self.pos:]
+                    self.pos += len(pasted)
+                i += (end + 6) if end >= 0 else len(rest)
+                continue
+            m = re.match(r"\x1b\[(\d+);(\d+)u|\x1b\[27;(\d+);(\d+)~", rest)
+            if m and not any(rest.startswith(k) for k in self.SUBMIT_NOW + self.NEWLINE):
+                code, mod = (int(m.group(1)), int(m.group(2))) if m.group(1) else (int(m.group(4)), int(m.group(3)))
+                i += len(m.group())
+                if mod == 5 and 97 <= code <= 122:              # Ctrl+letter in the enhanced key modes
+                    data = data[:i] + chr(code - 96) + data[i:]
+                elif code == 27:
+                    data = data[:i] + "\x1b[27u" + data[i:]
+                elif mod in (1, 2) and 32 <= code < 0x110000:
+                    ch = chr(code).upper() if mod == 2 else chr(code)
+                    data = data[:i] + ch + data[i:]
+                continue
+            if rest == "\x1b" or rest.startswith("\x1b[27u") or rest.startswith("\x1b\x1b"):
+                self.escape()
+                main = self.cur is self.t
+                i += 5 if rest.startswith("\x1b[27u") else 1 if rest == "\x1b" else 2
+                continue
+            if not main:                                          # a subagent's view: read-only
+                if rest[0] == "\x1b":
+                    m = re.match(r"\x1b(\[[0-9;?<>]*[ -/]*[@-~]|O.|.)?", rest)
+                    i += len(m.group()) if m else 1
+                    continue
+                i += 1
+                if rest[0] in "\x03\x04q\x7f":
+                    self.cur = self.t
+                    main = True
+                elif rest[0] == "\x0f":
+                    self.detail = not self.detail
+                    self.cur.invalidate()
+                    self.t.invalidate()
+                continue
+            if self.dialog:                                       # a settings box or picker has the keys
+                d = self.dialog
+                n = len(d["rows"])
+                if rest[0] == "\r" or rest.startswith("\x1b[13u"):
+                    i += 1 if rest[0] == "\r" else 5
+                    self.dialog_act(1)
+                    continue
+                if rest.startswith(("\x1b[A", "\x1bOA")):
+                    d["sel"] = (d["sel"] - 1) % n
+                elif rest.startswith(("\x1b[B", "\x1bOB")):
+                    d["sel"] = (d["sel"] + 1) % n
+                elif rest.startswith(("\x1b[D", "\x1bOD")):
+                    self.dialog_act(-1)
+                elif rest.startswith(("\x1b[C", "\x1bOC")):
+                    self.dialog_act(1)
+                if rest[0] == "\x1b":
+                    m = re.match(r"\x1b(\[[0-9;?<>]*[ -/]*[@-~]|O.|.)?", rest)
+                    i += len(m.group()) if m else 1
+                    continue
+                i += 1
+                c = rest[0]
+                if c in " \t":
+                    self.dialog_act(1)
+                elif c in "\x03\x04q":
+                    self.dialog = None
+                elif c.isdigit() and 0 < int(c) <= n:
+                    d["sel"] = int(c) - 1
+                    self.dialog_act(1)
+                elif c in "jk":
+                    d["sel"] = (d["sel"] + (1 if c == "j" else -1)) % n
+                continue
+            hit = next((k for k in self.SUBMIT_NOW if rest.startswith(k)), None)
+            if hit:
+                self.submit(now=True)
+                i += len(hit)
+                continue
+            if rest[0] == "\r" or rest.startswith("\x1b[13u"):
+                self.submit()
+                i += 1 if rest[0] == "\r" else 5
+                if self.switch_to is not None:
+                    return True
+                main = self.cur is self.t
+                continue
+            nl = next((k for k in self.NEWLINE if rest.startswith(k)), None)
+            if nl:
+                self.text = self.text[:self.pos] + "\n" + self.text[self.pos:]
+                self.pos += 1
+                i += len(nl)
+                continue
+            menu = self.matches() or self.files()
+            if menu and rest.startswith(("\x1b[A", "\x1bOA")):
+                self.menu_sel = (self.menu_sel - 1) % len(menu)
+            elif menu and rest.startswith(("\x1b[B", "\x1bOB")):
+                self.menu_sel = (self.menu_sel + 1) % len(menu)
+            elif rest.startswith(("\x1b[A", "\x1bOA")) and waiting and not self.text:
+                self.choice = 0
+            elif rest.startswith(("\x1b[B", "\x1bOB")) and waiting and not self.text:
+                self.choice = 1
+            elif rest.startswith(("\x1b[D", "\x1bOD")):
+                self.pos = max(0, self.pos - 1)
+            elif rest.startswith(("\x1b[C", "\x1bOC")):
+                self.pos = min(len(self.text), self.pos + 1)
+            elif rest.startswith(("\x1b[H", "\x1bOH")):
+                self.pos = 0
+            elif rest.startswith(("\x1b[F", "\x1bOF")):
+                self.pos = len(self.text)
+            elif rest.startswith("\x1b[3~"):                       # Delete
+                self.text = self.text[:self.pos] + self.text[self.pos + 1:]
+                i += 4
+                continue
+            if rest[0] == "\x1b":                                  # any key code: skip it whole
+                m = re.match(r"\x1b(\[[0-9;?<>]*[ -/]*[@-~]|O.|.)?", rest)
+                i += len(m.group()) if m else 1
+                continue
+            c = rest[0]
+            i += 1
+            if c in "\x03\x04":                                    # Ctrl+C / Ctrl+D: clear, twice = close
+                if self.text and c == "\x03":
+                    self.text, self.pos = "", 0
+                elif time.time() - self.ctrl_c < 1.5:
+                    return True
+                else:
+                    self.ctrl_c = time.time()
+                    self.say(f"ctrl+{'c' if c == chr(3) else 'd'} again to exit", DIM, 1.5)
+            elif c == "\x0f":                                      # Ctrl+O: detailed transcript
+                self.detail = not self.detail
+                self.t.invalidate()
+                self.t.scroll = 0
+            elif c in "\x7f\x08":
+                if self.pos:
+                    self.text = self.text[:self.pos - 1] + self.text[self.pos:]
+                    self.pos -= 1
+            elif c == "\x01":
+                self.pos = 0
+            elif c == "\x05":
+                self.pos = len(self.text)
+            elif c == "\x15":
+                self.text, self.pos = self.text[self.pos:], 0
+            elif c == "\x0b":
+                self.text = self.text[:self.pos]
+            elif c == "\x17":
+                left = self.text[:self.pos].rstrip()
+                cut = max(left.rfind(" "), left.rfind("\n")) + 1
+                self.text, self.pos = self.text[:cut] + self.text[self.pos:], cut
+            elif c == "\x0c":
+                self.resized = True
+            elif c == "\t":
+                m, fl = self.matches(), self.files()
+                if m:
+                    self.text = "/" + m[self.menu_sel][0] + " "
+                    self.pos = len(self.text)
+                elif fl:
+                    self.pick_file(fl[min(self.menu_sel, len(fl) - 1)])
+            elif waiting and not self.text and c in "12":
+                self.choice = int(c) - 1
+                self.submit()
+            elif c >= " ":
+                self.text = self.text[:self.pos] + c + self.text[self.pos:]
+                self.pos += 1
+                self.menu_sel = 0
+        return self.switch_to is not None
+
+
+def main():
+    args = [x for x in sys.argv[1:] if not x.startswith("--")]
+    if not args:
+        sys.exit(__doc__)
+    aid = args[0]
+    desk = "--desk" in sys.argv
+    a = find_agent(aid)
+    if not a:
+        sys.exit(f"No agent {aid}. It may be older than two days.")
+    V = View(aid, desk, session_file(a["session"], a.get("cwd")))
+    V.agent = a
+    V.t.cwd = a.get("cwd") or HOME
+    V.poll()
+    V.status(a)
+    if not V.S.tty:                                 # piped: print the conversation once
+        lines, _ = V.t.rows()
+        print("\n".join(plain(x) if isinstance(x, str) else "" for x in lines))
+        return
+    print(f"\033]0;Agent: {a['title'][:60]}\007", end="")
+    V.S.enter()
+    signal.signal(signal.SIGWINCH, lambda *_: (setattr(V, "resized", True), V.dirty.set()))
+    signal.signal(signal.SIGTERM, lambda *_: (V.S.leave(), os._exit(0)))
+    signal.signal(signal.SIGHUP, lambda *_: os._exit(0))
+
+    def follow():
+        last = 0.0
+        while True:
+            try:
+                got = V.poll()
+                if time.time() - last > 3:
+                    last = time.time()
+                    b = find_agent(aid)
+                    if b:
+                        with V.lock:
+                            V.status(b)
+                        got = True
+                if got:
+                    V.dirty.set()
+            except Exception:                       # noqa: BLE001 — keep following whatever one read did
+                pass
+            time.sleep(0.4)
+
+    def painter():                                  # the only thread that draws
+        while True:
+            V.dirty.wait(0.12 if V.animating() else 1.0)
+            V.dirty.clear()
+            try:
+                if V.resized:                       # a window drag sends many resizes: wait until it is still
+                    while V.resized:
+                        V.resized = False
+                        time.sleep(0.12)
+                    V.refresh(full=True)
+                    continue
+                if V.note and time.time() > V.note_until:
+                    V.note = ""
+                V.refresh()
+            except Exception:                       # noqa: BLE001 — one bad frame must not end the window
+                V.S.prev = None
+                time.sleep(0.5)
+    threading.Thread(target=follow, daemon=True).start()
+    threading.Thread(target=painter, daemon=True).start()
+    V.dirty.set()
+    try:
+        if sys.stdin.isatty() and not desk:
+            V.keys()
+        else:
+            while True:
+                time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        V.S.leave()
+    if V.switch_to:                                 # /resume: this window now watches that agent
+        os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), V.switch_to])
+
+
+if __name__ == "__main__":
+    main()

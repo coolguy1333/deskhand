@@ -1,0 +1,60 @@
+#!/usr/bin/python3
+"""voice-control: talk to the daemon from a terminal.
+
+  voice-control start            start the daemon (systemd user service) and the panel
+  voice-control stop             stop both
+  voice-control do <sentence>    run a command as if it had been spoken ("do set chat to 60")
+  voice-control state            print the daemon state as JSON
+  voice-control watch            print events as they happen
+  voice-control panel            open the panel window
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control", "daemon.sock")
+
+
+def send(msg, stream=False):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(SOCK)
+    except OSError as e:
+        sys.exit(f"the voice-control daemon is not running ({e}); try: voice-control start")
+    s.sendall(json.dumps(msg).encode() + b"\n")
+    f = s.makefile()
+    if not stream:
+        return json.loads(f.readline() or "{}")
+    for line in f:
+        print(line.rstrip(), flush=True)
+
+
+def main():
+    a = sys.argv[1:]
+    c = a[0] if a else "help"
+    if c == "start":
+        subprocess.run(["systemctl", "--user", "start", "voice-control.service"])
+        if "--no-panel" not in a:
+            os.execv(sys.executable, [sys.executable, os.path.join(ROOT, "panel", "panel.py")])
+    elif c == "stop":
+        subprocess.run(["systemctl", "--user", "stop", "voice-control.service"])
+        subprocess.run(["pkill", "-f", os.path.join(ROOT, "panel", "panel.py")])
+    elif c == "panel":
+        os.execv(sys.executable, [sys.executable, os.path.join(ROOT, "panel", "panel.py")] + a[1:])
+    elif c == "do" and len(a) > 1:
+        print(json.dumps(send({"op": "command", "text": " ".join(a[1:]), "via": "typed"})))
+    elif c == "state":
+        print(json.dumps(send({"op": "state"}), indent=2))
+    elif c == "watch":
+        send({"op": "subscribe"}, stream=True)
+    else:
+        print(__doc__)
+        return 0 if c in ("help", "-h", "--help") else 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

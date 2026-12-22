@@ -1,0 +1,14 @@
+{
+  "wake_words": ["computer", "jarvis"],
+  "talk_key": "G4",
+  "weather": {"name": "", "lat": null, "lon": null, "units": "imperial"},
+  "monitors": {
+    "left": {"output": "", "names": ["left", "side", "vertical", "portrait", "second"]},
+    "main": {"output": "", "names": ["main", "big", "middle", "center", "primary", "gaming"]}
+  },
+  "touch_output": "",
+  "ssh_hosts": {},
+  "ask_mcp": [],
+  "app_aliases": {},
+  "voice": "kokoro:bm_fable"
+}

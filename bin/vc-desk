@@ -1,0 +1,1009 @@
+#!/usr/bin/python3
+"""vc-desk: the agents' own desktop. A separate, hidden display with its own mouse, keyboard and web browser, so an
+agent can browse, download and upload without touching the user's screens, pointer or typing.
+
+  vc-desk open https://example.com        open a page in the desk's Firefox, in the SAME tab (starts everything
+                                          when needed). Add --new-tab only when you need two pages at once,
+                                          and close it with key ctrl+w when done.
+  vc-desk shot [--box X Y W H]            save a picture of the desk, print the file path
+  vc-desk click X Y [--right|--middle|--double]
+  vc-desk move X Y
+  vc-desk drag X1 Y1 X2 Y2
+  vc-desk scroll X Y <clicks>             positive = down, negative = up
+  vc-desk type "some text"                type into whatever has focus on the desk
+  vc-desk key ctrl+l                      a key or combination (enter, esc, tab, ctrl+t, alt+left, ...)
+  vc-desk wait 2                          only for slow things like a page load
+  vc-desk do key ctrl+l , type "example.com" , key enter
+                                          several actions in one go, separated by " , " (fastest)
+  vc-desk run <command...>                start another program on the desk
+  vc-desk bring                           list the user's windows and Firefox tabs (read only, nothing on their screens moves)
+  vc-desk bring <words from its title>    open that page of theirs on YOUR desk (same address) to work on it there,
+     or vc-desk bring https://…            (or any address, signed in to that site like their own Firefox)
+                                          in parallel with them; their own tab is left alone
+  vc-desk return [url]                    done with it: closes it here and, if the page changed, opens the result
+                                          in their Firefox as soon as they step away (never while they are using it)
+  vc-desk show | hide                     put the desk in a resizable window (scaled to fit) so THE USER can
+                                          use it (sign-in, captcha), or hide it again
+  vc-desk status | stop
+  vc-desk vnc HOST:PORT [title]           show a VM's screen on your desk (view only; QEMU: start it with
+                                          `-display none -vnc 127.0.0.1:N`, then `vnc 127.0.0.1:59NN`)
+  vc-desk vnc --close                     close that view
+  vc-desk windows                         list the windows on your desk (top one last)
+  vc-desk raise <words>                   bring the window whose title has those words to the front
+  vc-desk activity <agent id>             (voice-control starts this itself) the live strip under the desk that
+                                          shows what that agent is doing: every command, SSH/VM work and output
+
+X and Y are pixels in the picture `shot` saves (1:1, no scaling). The strip under the desk is not part of it. Every action waits by itself until the desk has
+stopped changing and prints the path of a fresh picture: never add `sleep` or a separate `shot` after an action.
+The desk's Firefox has its OWN profile: it is only signed in to sites the user signed in to on the desk. Downloads go to
+~/Downloads like the user's own browser. Pictures go to $VC_SCREEN_DIR or the runtime directory.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+import time
+
+# Several desks (12-18: agents fought over one). voice-control gives each working agent its own: VC_DESK=1..N
+# (N = setting agent_desks, default 8; 12-21 raised from 4). Desk 1 keeps the original names and the main browser
+# profile; the others get a copy of it (so they are signed in
+# wherever desk 1 is), and sign-ins made there are merged back into the main profile when they close.
+DESKS = 12                       # hard cap (= vc.config.MAX_DESKS): displays :77-:88
+
+
+def _pick_desk():
+    """VC_DESK, except for a voice agent: it always gets the desk voice-control gave it (<work>/desk). 12-20: an
+    agent copied `VC_DESK=2` from a how-to note, took another agent's desk and left its own empty."""
+    asked = os.environ.get("VC_DESK") or "1"
+    work = os.environ.get("VC_AGENT_WORK")
+    if work:
+        try:
+            given = open(os.path.join(work, "desk")).read().strip()
+        except OSError:
+            given = ""
+        if given.isdigit():
+            if asked != given:
+                note = os.path.join(work, "desk-note-shown")
+                if not os.path.exists(note):
+                    print(f"vc-desk: note: you are on YOUR desk, desk {given} (VC_DESK={asked} ignored). Never set "
+                          "VC_DESK yourself: other desks belong to other agents.", file=sys.stderr)
+                    try:
+                        open(note, "w").close()
+                    except OSError:
+                        pass
+            asked = given
+    try:
+        return max(1, min(DESKS, int(asked)))
+    except ValueError:
+        return 1
+
+
+DESK = _pick_desk()
+SFX = "" if DESK == 1 else f"-{DESK}"
+NUM = 76 + DESK
+W, H = 1080, 900                 # the part agents work in, click on and take pictures of
+STRIP = 320                      # 12-19: below it, a live view of what the agent is doing (commands, SSH, VMs, output),
+FULL_H = H + STRIP               # so the user sees ALL of its work on the desk, not just the browser
+ACT_CLASS = "vc-desk-activity"
+DISPLAY = f":{NUM}"
+TITLE = f"Xwayland on :{NUM}"
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+OUT = os.environ.get("VC_SCREEN_DIR") or os.path.join(RUN, "screen")
+SHARE = os.path.join(os.path.expanduser("~"), ".local", "share", "voice-control", "desk")
+MAIN_PROFILE = os.path.join(SHARE, "firefox")
+PROFILE = MAIN_PROFILE if DESK == 1 else os.path.join(SHARE, f"firefox{SFX}")
+USED = os.path.join(RUN, f"desk-used{SFX}")
+UNIT, FF_UNIT, ACT_UNIT = f"vc-desk{SFX}", f"vc-desk-firefox{SFX}", f"vc-desk-activity{SFX}"
+VNC_UNIT = f"vc-desk-vnc{SFX}"
+VIEW_UNIT, VIEW_TITLE = f"vc-desk-view{SFX}", f"Agent desk {DESK}"     # the user looking at it: vc-desk-view
+ACT_FILE = os.path.join(RUN, f"desk-activity{SFX}")          # which agent the strip shows
+PENDING = os.path.join(SHARE, "pending-cookies")      # sign-ins from desks 2+ waiting to go into the main profile
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+BROUGHT = os.path.join(RUN, f"desk-brought{SFX}.json")
+
+
+def die(msg):
+    print(f"vc-desk: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def host():
+    """vc-screen's helpers (KWin scripts, screen list) for the real desktop."""
+    l = importlib.machinery.SourceFileLoader("vc_screen", os.path.join(HERE, "vc-screen"))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader("vc_screen", l))
+    l.exec_module(m)
+    return m
+
+
+def desk_env():
+    env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "QT_QPA_PLATFORM")}
+    env.update(DISPLAY=DISPLAY, GDK_BACKEND="x11", MOZ_ENABLE_WAYLAND="0", QT_QPA_PLATFORM="xcb",
+               XDG_SESSION_TYPE="x11")
+    return env
+
+
+def unit_active(name):
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", name]).returncode == 0
+
+
+def running():
+    return os.path.exists(f"/tmp/.X11-unix/X{NUM}") and unit_active(f"{UNIT}.service")
+
+
+def ensure():
+    os.makedirs(RUN, exist_ok=True)
+    try:
+        with open(USED, "w") as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+    if running():
+        return
+    subprocess.run(["systemctl", "--user", "reset-failed", f"{UNIT}.service"], capture_output=True)
+    # a KWin script that hides the desk's window the instant it appears, before a single frame is drawn
+    guard, gname = os.path.join(RUN, "desk-guard.js"), "vcdeskguard"
+    with open(guard, "w") as f:
+        f.write('workspace.windowAdded.connect(function (w) { if (w.resourceClass.toLowerCase().indexOf("xwayland") '
+                '>= 0) { print("VCDESK added minimized=" + w.minimized); w.opacity = 0; w.skipTaskbar = true; '
+                'w.skipSwitcher = true; w.minimized = true; w.opacity = 1; } });')
+    subprocess.run(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", gname],
+                   capture_output=True)
+    sid = subprocess.run(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", guard, gname],
+                         capture_output=True, text=True).stdout.strip()
+    subprocess.run(["qdbus6", "org.kde.KWin", f"/Scripting/Script{sid}", "org.kde.kwin.Script.run"],
+                   capture_output=True)
+    r = subprocess.run(["systemd-run", "--user", "--collect", f"--unit={UNIT}", f"--description=Voice Control agent desk {DESK}",
+                        "Xwayland", DISPLAY, "-geometry", f"{W}x{FULL_H}", "-decorate", "-ac", "-noreset"],
+                       capture_output=True, text=True)
+    if r.returncode:
+        die("could not start the desk: " + r.stderr.strip()[-200:])
+    for _ in range(60):
+        if os.path.exists(f"/tmp/.X11-unix/X{NUM}"):
+            break
+        time.sleep(0.1)
+    else:
+        die("the desk did not come up")
+    time.sleep(0.4)
+    for _ in range(6):                      # its window on the real desktop stays out of sight until asked for
+        if show(False):
+            break
+        time.sleep(0.25)
+    subprocess.run(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", gname],
+                   capture_output=True)
+    try:
+        os.unlink(guard)
+    except OSError:
+        pass
+
+
+class Desk:
+    def __init__(self, attach_only=False):
+        if not attach_only:                 # attach_only: look at a running desk without counting it as used
+            ensure()
+        from Xlib import X, XK, display
+        from Xlib.ext import xtest
+        self.X, self.XK, self.xtest = X, XK, xtest
+        for _ in range(20):
+            try:
+                self.d = display.Display(DISPLAY)
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(0.15)
+        else:
+            die("cannot connect to the desk")
+        self.root = self.d.screen().root
+
+    # ---- windows: there is no window manager on the desk, so this does the little that is needed
+    def tops(self):
+        out = []
+        for w in self.root.query_tree().children:
+            try:
+                a = w.get_attributes()
+                g = w.get_geometry()
+            except Exception:  # noqa: BLE001
+                continue
+            if a.map_state == self.X.IsViewable and not a.override_redirect and g.width > 60 and g.height > 40:
+                out.append((w, g))
+        return out                          # bottom-to-top
+
+    @staticmethod
+    def is_strip(w):
+        try:
+            return ACT_CLASS in (w.get_wm_class() or ())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def title(self, w):
+        try:
+            n = w.get_wm_name() or ""
+            c = " ".join(w.get_wm_class() or ())
+        except Exception:  # noqa: BLE001
+            n, c = "", ""
+        if not n:                                  # Firefox and others name a child, not the top window
+            try:
+                for ch in w.query_tree().children:
+                    n = ch.get_wm_name() or ""
+                    if n:
+                        break
+            except Exception:  # noqa: BLE001
+                pass
+        return n, c
+
+    def raise_match(self, words):
+        """Bring the first window whose title or class has these words to the top. -> its title or None"""
+        want = words.lower().split()
+        for w, _g in reversed(self.tops()):
+            if self.is_strip(w):
+                continue
+            n, c = self.title(w)
+            if all(x in f"{n} {c}".lower() for x in want):
+                w.configure(stack_mode=self.X.Above)
+                self.d.sync()
+                self.tidy()
+                return n or c
+        return None
+
+    def has_strip(self):
+        """Desks started before 12-19 are only 900 tall: no room for the strip until they restart."""
+        return self.root.get_geometry().height >= FULL_H
+
+    def tidy(self):
+        """Main windows fill the desk; dialogs stay centred and on top; the top window has the keyboard. The
+        activity strip stays below the desk, never gets the keyboard."""
+        tops = self.tops()
+        work = [(w, g) for w, g in tops if not self.is_strip(w)]
+        # nothing else open (SSH/VM/file work): the activity view fills the whole desk; else it sits below it
+        box = (0, H, W, STRIP) if work else (0, 0, W, FULL_H)
+        for w, g in tops:
+            if self.is_strip(w):
+                try:
+                    if (g.x, g.y, g.width, g.height) != box:
+                        w.configure(x=box[0], y=box[1], width=box[2], height=box[3])
+                except Exception:  # noqa: BLE001
+                    pass
+        tops = work
+        for w, g in tops:
+            try:
+                if g.width >= 700 and g.height >= 500:
+                    if (g.x, g.y, g.width, g.height) != (0, 0, W, H):
+                        w.configure(x=0, y=0, width=W, height=H)
+                elif g.x < 0 or g.y < 0 or g.x + g.width > W or g.y + g.height > H:
+                    w.configure(x=max(0, (W - g.width) // 2), y=max(0, (H - g.height) // 2))
+            except Exception:  # noqa: BLE001
+                pass
+        if tops:
+            try:
+                self.d.set_input_focus(tops[-1][0], self.X.RevertToPointerRoot, self.X.CurrentTime)
+            except Exception:  # noqa: BLE001
+                pass
+        self.d.sync()
+
+    # ---- input
+    def move(self, x, y):
+        x, y = max(0, min(W - 1, int(float(x)))), max(0, min(H - 1, int(float(y))))
+        self.xtest.fake_input(self.d, self.X.MotionNotify, x=x, y=y)
+        self.d.sync()
+        time.sleep(0.04)
+        return x, y
+
+    def button(self, b, down):
+        self.xtest.fake_input(self.d, self.X.ButtonPress if down else self.X.ButtonRelease, b)
+        self.d.sync()
+        time.sleep(0.04)
+
+    def click(self, b=1, times=1):
+        for _ in range(times):
+            self.button(b, True)
+            self.button(b, False)
+            time.sleep(0.06)
+
+    ALIAS = {"ctrl": "Control_L", "control": "Control_L", "shift": "Shift_L", "alt": "Alt_L", "super": "Super_L",
+             "meta": "Super_L", "win": "Super_L", "esc": "Escape", "escape": "Escape", "enter": "Return",
+             "return": "Return", "del": "Delete", "delete": "Delete", "backspace": "BackSpace", "tab": "Tab",
+             "space": "space", "pgup": "Page_Up", "pageup": "Page_Up", "pgdn": "Page_Down", "pagedown": "Page_Down",
+             "home": "Home", "end": "End", "left": "Left", "right": "Right", "up": "Up", "down": "Down",
+             "ins": "Insert", "insert": "Insert", "plus": "plus", "minus": "minus"}
+
+    def keycode(self, sym):
+        """-> (keycode, needs_shift) for a keysym, borrowing a spare key for characters the layout lacks."""
+        for code, idx in self.d.keysym_to_keycodes(sym):
+            if idx in (0, 1):
+                return code, idx == 1
+        spare = self.d.display.info.max_keycode - 1
+        self.d.change_keyboard_mapping(spare, [[sym] * 4])
+        self.d.sync()
+        time.sleep(0.03)
+        return spare, False
+
+    @property
+    def mods(self):
+        """12-20: since Xwayland 26.1 an XTest Shift/Ctrl/Alt press no longer counts on the desk; XKB locks do."""
+        if getattr(self, "_mods", None) is None:
+            from vc.xkbmods import Mods
+            self._mods = Mods(DISPLAY, self.d.get_modifier_mapping())
+        return self._mods
+
+    def press(self, code, down):
+        if down and self.mods.is_mod(code):
+            self.mods.press(code)
+        self.xtest.fake_input(self.d, self.X.KeyPress if down else self.X.KeyRelease, code)
+        self.d.sync()
+        if not down and self.mods.is_mod(code):
+            self.mods.release(code)
+
+    def combo(self, text):
+        codes = []
+        for part in [p for p in text.replace(" ", "").split("+") if p]:
+            name = self.ALIAS.get(part.lower(), part if len(part) == 1 else part)
+            sym = self.XK.string_to_keysym(name) or self.XK.string_to_keysym(name.capitalize()) or (
+                self.XK.string_to_keysym(name.upper()) if name.lower().startswith("f") else 0)
+            if not sym and len(part) == 1:
+                sym = ord(part)
+            if not sym:
+                die(f"I don't know the key '{part}'")
+            codes.append(self.keycode(sym)[0])
+        try:
+            for c in codes:
+                self.press(c, True)
+                time.sleep(0.02)
+            for c in reversed(codes):
+                self.press(c, False)
+                time.sleep(0.02)
+        finally:
+            self.mods.clear()
+
+    def type(self, text):
+        shift = self.keycode(self.XK.string_to_keysym("Shift_L"))[0]
+        try:
+            self._type(text, shift)
+        finally:
+            self.mods.clear()
+
+    def _type(self, text, shift):
+        for ch in text:
+            sym = {"\n": 0xff0d, "\t": 0xff09}.get(ch) or (ord(ch) if ord(ch) < 0x100 else 0x01000000 + ord(ch))
+            code, sh = self.keycode(sym)
+            if sh:
+                self.press(shift, True)
+            self.press(code, True)
+            self.press(code, False)
+            if sh:
+                self.press(shift, False)
+            time.sleep(0.006)
+
+    # ---- pictures
+    def grab(self):
+        import numpy as np
+        raw = self.root.get_image(0, 0, W, H, self.X.ZPixmap, 0xffffffff).data
+        return np.frombuffer(raw, dtype=np.uint8).reshape(H, W, 4)
+
+    def settled(self, limit=2.0):
+        import numpy as np
+        t0, prev = time.time(), None
+        while True:
+            self.tidy()
+            now = self.grab()
+            small = now[::3, ::3, :3].astype(np.int16)
+            if prev is not None and (np.abs(small - prev) > 24).mean() < 0.004:
+                return now
+            if time.time() - t0 > limit:
+                return now
+            prev = small
+            time.sleep(0.12)
+
+    def save(self, arr, box=None, note=""):
+        from PySide6.QtGui import QImage
+        os.makedirs(OUT, exist_ok=True)
+        img = QImage(arr.tobytes(), W, H, W * 4, QImage.Format_RGB32)
+        if box:
+            x, y, w, h = [int(float(v)) for v in box]
+            path = os.path.join(OUT, "desk-closeup.png")
+            img.copy(x, y, w, h).scaled(w * 2, h * 2).save(path)
+            print(f"{path}  close-up of the desk at {x},{y} size {w}x{h} (do not click using this picture's "
+                  f"coordinates)")
+        else:
+            path = os.path.join(OUT, "desk.png")
+            img.save(path)
+            print(f"{path}  the agent desk {W}x{H}{note}")
+        try:                                # a copy for the panel's small live view
+            img.scaledToWidth(540).save(os.path.join(RUN, f"desk-preview{SFX}.png"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---- one action
+    def run(self, cmd, a, flags):
+        if cmd in ("move", "click", "drag", "scroll"):
+            need = {"move": 2, "click": 2, "drag": 4, "scroll": 3}[cmd]
+            if len(a) < need:
+                die(f"{cmd} needs: " + {"move": "X Y", "click": "X Y", "drag": "X1 Y1 X2 Y2",
+                                        "scroll": "X Y <clicks>"}[cmd])
+            self.move(a[0], a[1])
+            if cmd == "click":
+                b = 3 if "--right" in flags else 2 if "--middle" in flags else 1
+                self.click(b, 2 if "--double" in flags else 1)
+            elif cmd == "drag":
+                x0, y0, x1, y1 = [float(v) for v in a[:4]]
+                self.button(1, True)
+                for i in range(1, 16):
+                    self.move(x0 + (x1 - x0) * i / 15, y0 + (y1 - y0) * i / 15)
+                time.sleep(0.1)
+                self.button(1, False)
+            elif cmd == "scroll":
+                n = int(float(a[2]))
+                for _ in range(abs(n)):
+                    self.click(5 if n > 0 else 4)
+        elif cmd == "key":
+            if not a:
+                die("key needs a key or combination, e.g. ctrl+l")
+            self.tidy()
+            for combo in a:
+                self.combo(combo)
+                time.sleep(0.05)
+        elif cmd == "type":
+            if not a:
+                die("type needs some text")
+            self.tidy()
+            self.type(" ".join(a))
+        elif cmd == "wait":
+            time.sleep(min(30.0, float(a[0]) if a else 1.0))
+        else:
+            die(f"'{cmd}' cannot be used here; actions are click, move, drag, scroll, key, type, wait")
+
+
+def firefox_running():
+    return unit_active(f"{FF_UNIT}.service")
+
+
+def merge_cookies(src, dst=None, where="", args=()):
+    """Copy sign-ins (cookies) from another profile's cookies.sqlite into the main profile (or dst); the newer one
+    wins. Only while that browser is not running. -> how many cookies src offered."""
+    import sqlite3
+    dst = dst or os.path.join(MAIN_PROFILE, "cookies.sqlite")
+    if not (os.path.exists(src) and os.path.exists(dst)):
+        return 0
+    con = sqlite3.connect(dst, timeout=5)
+    try:
+        con.execute("ATTACH DATABASE ? AS s", (src,))
+        cols = [r[1] for r in con.execute("PRAGMA s.table_info(moz_cookies)") if r[1] != "id"]
+        have = {r[1] for r in con.execute("PRAGMA main.table_info(moz_cookies)")}
+        cols = [c for c in cols if c in have]
+        c = ", ".join(cols)
+        cond = f" AND ({where})" if where else ""
+        offered = con.execute(f"SELECT COUNT(*) FROM s.moz_cookies AS n WHERE 1{cond}", args).fetchone()[0]
+        con.execute(f"INSERT OR REPLACE INTO main.moz_cookies ({c}) SELECT {c} FROM s.moz_cookies AS n WHERE NOT EXISTS "
+                    "(SELECT 1 FROM main.moz_cookies AS m WHERE m.name = n.name AND m.host = n.host AND m.path = n.path "
+                    "AND m.originAttributes = n.originAttributes AND m.lastAccessed >= n.lastAccessed)" + cond, args)
+        con.commit()
+        return offered
+    finally:
+        con.close()
+
+
+def his_signin_for(url):
+    """Give the desk THE USER'S sign-in for this one site (the cookies of its domain, from their own Firefox): what they have
+    open there, the agent can use. Nothing for other sites. Only while the desk's browser is not running.
+    -> how many cookies."""
+    import shutil
+    import tempfile
+    from urllib.parse import urlsplit
+    from vc import tabs as T
+    host = (urlsplit(url).hostname or "").lower()
+    parts = host.split(".")
+    base = ".".join(parts[-3:] if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else parts[-2:])
+    sf = T.his_session_file()
+    if not base or not sf:
+        return 0
+    src = os.path.join(os.path.dirname(os.path.dirname(sf)), "cookies.sqlite")
+    tmp = tempfile.mkdtemp(dir=RUN)
+    try:
+        for ext in ("", "-wal"):                       # a snapshot: their Firefox keeps the real file open
+            if os.path.exists(src + ext):
+                shutil.copy(src + ext, os.path.join(tmp, "cookies.sqlite" + ext))
+        return merge_cookies(os.path.join(tmp, "cookies.sqlite"), os.path.join(PROFILE, "cookies.sqlite"),
+                             "n.host = ? OR n.host = ? OR n.host LIKE ?", (base, "." + base, "%." + base))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def prepare_profile():
+    if DESK == 1:
+        take_pending()
+    else:
+        clone_profile()
+
+
+def take_pending():
+    """(desk 1, browser not running) bring in sign-ins other desks left behind."""
+    if not os.path.isdir(PENDING):
+        return
+    for fn in sorted(os.listdir(PENDING)):
+        p = os.path.join(PENDING, fn)
+        try:
+            merge_cookies(p)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+
+
+def clone_profile():
+    """(desks 2+) start from a fresh copy of the main profile, without its caches."""
+    import shutil
+    shutil.rmtree(PROFILE, ignore_errors=True)
+    skip = shutil.ignore_patterns("cache2", "startupCache", "safebrowsing", "remote-settings", "crashes", "minidumps",
+                                  "sessionstore*", "lock", ".parentlock", "datareporting", "saved-telemetry-pings")
+    if os.path.isdir(MAIN_PROFILE):
+        shutil.copytree(MAIN_PROFILE, PROFILE, ignore=skip, symlinks=True)
+
+
+def hand_back_signins():
+    """(desks 2+, browser stopped) sign-ins made here go into the main profile, now or when it next starts."""
+    src = os.path.join(PROFILE, "cookies.sqlite")
+    if DESK == 1 or not os.path.exists(src):
+        return
+    import shutil
+    os.makedirs(PENDING, exist_ok=True)
+    keep = os.path.join(PENDING, f"{time.time_ns()}-desk{DESK}.sqlite")
+    shutil.copy2(src, keep)
+    if not unit_active("vc-desk-firefox.service"):          # the main browser is not running: merge now
+        take_pending()
+
+
+def open_url(desk, url, new_tab=False, fresh=True):
+    if not firefox_running():
+        if fresh:
+            prepare_profile()
+        os.makedirs(PROFILE, exist_ok=True)
+        # keep every dialog (file chooser etc.) on the desk: the desktop portal
+        # would open them on the user's real screen
+        with open(os.path.join(PROFILE, "user.js"), "w") as f:
+            for k in ("file-picker", "mime-handler", "open-uri", "location", "settings", "native-messaging"):
+                f.write(f'user_pref("widget.use-xdg-desktop-portal.{k}", 0);\n')
+            # 12-18: old tabs piled up (4 GB). Start clean every time, never restore yesterday's tabs, and let
+            # Firefox drop background tabs when memory runs low.
+            for k, v in (("browser.startup.page", 0), ("browser.sessionstore.resume_from_crash", "false"),
+                         ("browser.sessionstore.max_resumed_crashes", 0), ("browser.tabs.unloadOnLowMemory", "true"),
+                         ("browser.tabs.warnOnClose", "false"), ("browser.warnOnQuit", "false"),
+                         ("browser.startup.homepage_override.mstone", '"ignore"'),
+                         ("browser.sessionstore.interval", 2000),
+                         ("browser.tabs.closeWindowWithLastTab", "false")):        # vc-desk return reads the address
+                f.write(f'user_pref("{k}", {v});\n')
+        subprocess.run(["systemctl", "--user", "reset-failed", f"{FF_UNIT}.service"], capture_output=True)
+        env = desk_env()
+        cmd = ["systemd-run", "--user", "--collect", f"--unit={FF_UNIT}",
+               f"--description=Voice Control agent desk {DESK} browser", f"--property=PartOf={UNIT}.service"]
+        for k in ("DISPLAY", "GDK_BACKEND", "MOZ_ENABLE_WAYLAND", "XDG_SESSION_TYPE"):
+            cmd += ["-E", f"{k}={env[k]}"]
+        cmd += ["-E", "WAYLAND_DISPLAY=", "-E", "GTK_USE_PORTAL=0", "-E", "GDK_DEBUG=no-portals", "firefox", "--new-instance", "--no-remote", "--profile", PROFILE,
+                "--width", str(W), "--height", str(H)] + ([url] if url else [])
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            die("could not start the browser: " + r.stderr.strip()[-200:])
+        for _ in range(80):                 # wait for its window
+            time.sleep(0.25)
+            if any(g.width >= 500 for _w, g in desk.tops()):
+                break
+        time.sleep(1.0)
+        if not url:
+            desk.tidy()
+            return
+        # (a URL given at start is sometimes dropped for a blank tab: type it in like any other)
+    desk.raise_match("firefox")              # a VM view or app may be on top: the browser comes forward
+    desk.tidy()
+    desk.move(W // 2, H // 2)
+    if new_tab or not url:
+        desk.combo("ctrl+t")
+        time.sleep(0.5)
+    if url:
+        desk.combo("ctrl+l")
+        time.sleep(0.15)
+        desk.type(url)
+        time.sleep(0.1)
+        desk.combo("enter")
+        time.sleep(0.8)
+
+
+def bring(desk, query, no_shot=False):
+    import json
+    from vc import tabs as T
+    ts, ws = T.tabs(), T.windows()
+    if not query:
+        print("Their windows:")
+        for w in ws:
+            print(f"  {w['app']}: {w['title']}")
+        print("Their Firefox tabs:")
+        for t in ts:
+            print(f"  {'* ' if t['selected'] else ''}{t['title']}  ({t['url'][:90]})")
+        print("Bring one to your desk with: vc-desk bring <words from its title>")
+        return
+    if re.match(r"https?://\S+$", query.strip()):            # any address: open it with their sign-in for that site
+        t = {"url": query.strip(), "title": query.strip()}
+    else:
+        t = T.best(ts, query, key=lambda t: t["title"] + " " + t["url"])
+    w = None
+    if not t:
+        w = T.best(ws, query, key=lambda w: w["app"] + " " + w["title"])
+        if w and w["app"].lower().startswith("firefox"):
+            title = T.firefox_title(w["title"])
+            t = next((x for x in ts if x["title"] == title), None)
+    if t:
+        others = []
+        if firefox_running():               # it reads cookies only when it starts: restart it, keep its pages
+            others = [x["url"] for x in T.tabs(os.path.join(PROFILE, "sessionstore-backups", "recovery.jsonlz4"))
+                      if x["window"] == 0 and not x["url"].startswith("about:") and x["url"] != t["url"]
+                      and not re.search(r"cloudflareaccess\.com|accounts\.google\.com|/login|/signin|/sign-in",
+                                        x["url"])]                # (sign-in pages: the sign-in is what changed)
+            subprocess.run(["systemctl", "--user", "stop", f"{FF_UNIT}.service"], capture_output=True)
+            time.sleep(0.5)
+        else:
+            prepare_profile()
+        n = his_signin_for(t["url"])
+        for i, u in enumerate(others):
+            open_url(desk, u, new_tab=i > 0, fresh=False)
+        open_url(desk, t["url"], new_tab=bool(others), fresh=False)
+        with open(BROUGHT, "w") as f:
+            json.dump({"url": t["url"], "title": t["title"], "at": time.time()}, f)
+        print(f'ok: their tab "{t["title"]}" ({t["url"]}) is open on your desk {DESK}, signed in like theirs '
+              f"({n} sign-in cookies of that site copied over; nothing for other sites); their own tab is untouched. "
+              + (f"Your desk browser restarted to take them; your {len(others)} other page(s) were reopened. "
+                 if others else "")
+              + "Work on it here (vc-desk click/type/...). When you are done: vc-desk return")
+        if not no_shot:
+            time.sleep(0.6)
+            desk.save(desk.settled(4.0), note="  (after opening it)")
+        return
+    if not w:
+        die(f'nothing of theirs matches "{query}". Run `vc-desk bring` to list their windows and tabs.')
+    try:
+        argv = open(f"/proc/{w['pid']}/cmdline", "rb").read().decode(errors="replace").split("\0")
+        argv = [x for x in argv if x]
+    except OSError:
+        argv = []
+    files = [x for x in argv[1:] if os.path.isfile(x)]
+    print(f'"{w["title"]}" is a {w["app"]} window, not a web page, so it cannot be copied over by itself.')
+    if argv:
+        print("Start your own copy of the app on your desk instead: vc-desk run " + " ".join(argv[:1] + files))
+    print("Careful: some apps (Discord, Steam, Spotify, the Claude app, anything that allows one copy) hand a "
+          "second start to the window the user already has, on their screen. For those use the web version on your desk "
+          "(vc-desk open <its website>) or do that part later.")
+
+
+def give_back(desk, url=None):
+    import json
+    from vc import tabs as T
+    try:
+        rec = json.load(open(BROUGHT))
+    except (OSError, ValueError):
+        rec = {}
+    if not url:
+        time.sleep(2.2)                      # let the desk's Firefox write its session (every 2 s)
+        path = os.path.join(PROFILE, "sessionstore-backups", "recovery.jsonlz4")
+        sel = [t for t in T.tabs(path) if t["selected"] and t["window"] == 0]
+        url = sel[0]["url"] if sel else ""
+    if not url or url.startswith("about:"):
+        die("could not tell which page to give back: pass it, vc-desk return <url>")
+    if rec and url == rec.get("url"):
+        print("ok: the page did not change, and their own tab still has it, so there is nothing to bring back.")
+    else:
+        subprocess.run(["systemd-run", "--user", "--collect", f"--unit=vc-desk-return-{time.time_ns()}",
+                        "--description=Voice Control: give a page back when the user is away",
+                        sys.executable, os.path.abspath(__file__), "return-later", url],
+                       capture_output=True, env=dict(os.environ, VC_DESK=str(DESK)))
+        print(f"ok: {url} will open in their own Firefox as a new tab as soon as they step away from the computer "
+              "(never while they are using it). Do not wait for it.")
+    if firefox_running():                    # close it here (the last tab just goes blank)
+        desk.tidy()
+        desk.combo("ctrl+w")
+    try:
+        os.unlink(BROUGHT)
+    except OSError:
+        pass
+
+
+def return_later(url):
+    from vc import borrow
+    end = time.time() + 6 * 3600
+    while time.time() < end and borrow.he_is_busy():
+        time.sleep(5)
+    if time.time() < end:
+        subprocess.run(["firefox", "--new-tab", url], capture_output=True, timeout=30)
+
+
+def activity(aid):
+    """Put the live view of agent `aid` (vc-agent-view --desk) in the strip under the desk. Starts the desk if needed;
+    replaces the view of an agent that used this desk before. Runs as its own unit, so it outlives voice-control
+    restarts and stops with the desk."""
+    if not re.fullmatch(r"[0-9a-f]{6}", aid or ""):
+        die("activity needs an agent id")
+    desk = Desk()
+    if not desk.has_strip():
+        print("this desk was started before the strip existed; it gets one when it next starts")
+        return
+    try:
+        same = open(ACT_FILE).read().strip() == aid
+    except OSError:
+        same = False
+    if same and unit_active(f"{ACT_UNIT}.service"):
+        print("ok (already showing it)")
+        return
+    subprocess.run(["systemctl", "--user", "stop", f"{ACT_UNIT}.service"], capture_output=True)
+    subprocess.run(["systemctl", "--user", "reset-failed", f"{ACT_UNIT}.service"], capture_output=True)
+    lines = max(8, (STRIP - 8) // 15)
+    # the user manager's environment has WAYLAND_DISPLAY: drop it, or the terminal opens on THE USER'S screens
+    r = subprocess.run(
+        ["systemd-run", "--user", "--collect", f"--unit={ACT_UNIT}", f"--description=Voice Control desk {DESK} activity",
+         f"--property=PartOf={UNIT}.service",
+         "env", "-u", "WAYLAND_DISPLAY", f"DISPLAY={DISPLAY}", "GDK_BACKEND=x11", "QT_QPA_PLATFORM=xcb",
+         "alacritty", "--class", ACT_CLASS, "--title", "Agent activity",
+         "-o", "window.decorations=\"None\"", "-o", f"window.position={{x=0,y={H}}}",
+         "-o", f"window.dimensions={{columns=150,lines={lines}}}", "-o", "font.size=8.5",
+         "-o", "colors.primary.background=\"#0d0d0c\"", "-o", "scrolling.history=2000",
+         "-e", os.path.join(HERE, "vc-agent-view"), aid, "--desk"], capture_output=True, text=True)
+    if r.returncode:
+        die("could not start the activity view: " + r.stderr.strip()[-200:])
+    with open(ACT_FILE, "w") as f:
+        f.write(aid)
+    for _ in range(30):                     # put it in its place as soon as it appears
+        time.sleep(0.2)
+        if any(desk.is_strip(w) for w, _g in desk.tops()):
+            desk.tidy()
+            break
+    print("ok")
+
+
+def vnc(a):
+    """A view-only window with a VM's screen on this desk (one per desk; a new one replaces it)."""
+    subprocess.run(["systemctl", "--user", "stop", f"{VNC_UNIT}.service"], capture_output=True)
+    subprocess.run(["systemctl", "--user", "reset-failed", f"{VNC_UNIT}.service"], capture_output=True)
+    if a and a[0] == "--close":
+        Desk(attach_only=True).tidy() if running() else None
+        print("ok")
+        return
+    if not a or not re.fullmatch(r"[\w.\-\[\]:]+:\d+", a[0]):
+        die("vnc needs HOST:PORT, e.g. vnc 127.0.0.1:5900")
+    desk = Desk()
+    r = subprocess.run(
+        ["systemd-run", "--user", "--collect", f"--unit={VNC_UNIT}", f"--description=Voice Control desk {DESK} VM view",
+         f"--property=PartOf={UNIT}.service",
+         "env", "-u", "WAYLAND_DISPLAY", f"DISPLAY={DISPLAY}", "QT_QPA_PLATFORM=xcb",
+         os.path.join(HERE, "vc-desk-vnc"), a[0], " ".join(a[1:]) or "VM"], capture_output=True, text=True)
+    if r.returncode:
+        die("could not start the VM view: " + r.stderr.strip()[-200:])
+    for _ in range(40):
+        time.sleep(0.25)
+        if desk.raise_match("VM screen"):
+            break
+    print("ok: the VM's screen is on your desk (view only). `vc-desk raise firefox` brings the browser back.")
+
+
+VIEW_PLACE = os.path.join(os.path.expanduser("~"), ".local", "state", "voice-control", "desk-view.json")
+
+
+def save_view_place():
+    """Remember where the user left the desk view (place + size, any desk), so the next `show` opens it there."""
+    import json
+    rows = host().kwin(f'for (const w of workspace.windowList()) if (w.caption == "{VIEW_TITLE}" && !w.minimized) '
+                       f'{{ const g = w.frameGeometry; out(Math.round(g.x) + "," + Math.round(g.y) + "," + '
+                       f'Math.round(g.width) + "," + Math.round(g.height)); }}')
+    try:
+        x, y, w, h = (int(v) for v in rows[0].split(","))
+    except (IndexError, ValueError):
+        return False
+    if w < 200 or h < 150:
+        return False
+    os.makedirs(os.path.dirname(VIEW_PLACE), exist_ok=True)
+    with open(VIEW_PLACE + ".tmp", "w") as f:
+        json.dump({"x": x, "y": y, "width": w, "height": h}, f)
+    os.replace(VIEW_PLACE + ".tmp", VIEW_PLACE)
+    return True
+
+
+def view_place(scr):
+    """Where the view opens: where they last left it if that is still on a screen, else the top half of the left one."""
+    import json
+    try:
+        with open(VIEW_PLACE) as f:
+            b = json.load(f)
+        cx, cy = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+        if any(s["x"] <= cx < s["x"] + s["w"] and s["y"] <= cy < s["y"] + s["h"] for s in scr.values()):
+            return {k: int(b[k]) for k in ("x", "y", "width", "height")}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    s = scr.get("left") or next(iter(scr.values()))
+    return {"x": s["x"], "y": s["y"], "width": s["w"], "height": s["h"] // 2}
+
+
+def show(yes):
+    """Show: the desk appears in vc-desk-view, a normal resizable window (title bar, edges, maximize) that scales
+    the desk to fit with black bars where the shapes differ, and passes the user's mouse and keyboard through. It opens
+    where they last left it, or the first time in the TOP HALF of their left monitor. The desk's own Xwayland window
+    stays minimized either way (12-19: it was 1080x1220 and ran past the middle of their monitor; 12-20: they wanted it
+    resizable and far less laggy)."""
+    h = host()
+    hide = (f'for (const w of workspace.windowList()) if (w.caption == "{TITLE}") {{ w.keepAbove = false; '
+            f'w.skipTaskbar = true; w.skipSwitcher = true; w.minimized = true; out("ok"); }}')
+    if not yes:
+        if unit_active(f"{VIEW_UNIT}.service"):
+            try:
+                save_view_place()
+            except Exception:  # noqa: BLE001  never let remembering the place stop the hide
+                pass
+        subprocess.run(["systemctl", "--user", "stop", f"{VIEW_UNIT}.service"], capture_output=True)
+        return bool(h.kwin(hide))
+    h.kwin(hide)
+    if unit_active(f"{VIEW_UNIT}.service"):      # already open: bring it forward where they have it, don't move it
+        front = (f'for (const w of workspace.windowList()) if (w.caption == "{VIEW_TITLE}") {{ w.minimized = false; '
+                 f'workspace.activeWindow = w; out("ok"); }}')
+        if h.kwin(front):
+            return True
+    box = view_place(h.screens())
+    if not unit_active(f"{VIEW_UNIT}.service"):
+        subprocess.run(["systemctl", "--user", "reset-failed", f"{VIEW_UNIT}.service"], capture_output=True)
+        env = [f"--setenv={k}={os.environ[k]}" for k in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+               if os.environ.get(k)]
+        r = subprocess.run(["systemd-run", "--user", "--collect", f"--unit={VIEW_UNIT}",
+                            f"--description=Voice Control desk {DESK} on their screen", f"--setenv=VC_DESK={DESK}",
+                            "--setenv=QT_QPA_PLATFORM=wayland", *env,
+                            "python3", os.path.join(HERE, "vc-desk-view")], capture_output=True, text=True)
+        if r.returncode:
+            return False
+    place = (f'for (const w of workspace.windowList()) if (w.caption == "{VIEW_TITLE}") {{ w.minimized = false; '
+             f'w.noBorder = false; w.keepAbove = false; w.skipTaskbar = false; w.skipSwitcher = false; '
+             f'w.frameGeometry = {{x: {box["x"]}, y: {box["y"]}, width: {box["width"]}, height: {box["height"]}}}; '
+             f'workspace.activeWindow = w; out("ok"); }}')
+    for _ in range(40):
+        if h.kwin(place):
+            return True
+        time.sleep(0.15)
+    return False
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    cmd, a = a[0], a[1:]
+    no_shot = "--no-shot" in a
+    a = [x for x in a if x != "--no-shot"]
+    if cmd == "status":
+        print(f"desk {DESK}: {'running' if running() else 'stopped'}; browser: "
+              f"{'running' if firefox_running() else 'stopped'}; size {W}x{H}")
+        return
+    if cmd == "preview":                    # for the panel: refresh the small live picture, only if running
+        if running():
+            from Xlib import X
+            import numpy as np
+            from PySide6.QtGui import QImage
+            dk = Desk(attach_only=True)
+            if dk.has_strip() and any(dk.is_strip(w) for w, _g in dk.tops()):
+                dk.tidy()                    # strip full-size or below the browser, as things opened/closed
+            d, root = dk.d, dk.root
+            fh = root.get_geometry().height            # with the activity strip when the desk has one
+            raw = root.get_image(0, 0, W, fh, X.ZPixmap, 0xffffffff).data
+            arr = np.frombuffer(raw, dtype=np.uint8)
+            tmp = os.path.join(RUN, f"desk-preview{SFX}.tmp.png")
+            QImage(arr.tobytes(), W, fh, W * 4, QImage.Format_RGB32).scaledToWidth(540).save(tmp)
+            os.replace(tmp, os.path.join(RUN, f"desk-preview{SFX}.png"))
+        return
+    if cmd == "stop":
+        try:
+            os.unlink(os.path.join(RUN, f"desk-preview{SFX}.png"))
+        except OSError:
+            pass
+        # one at a time: systemctl refuses the whole list when one unit is not loaded (12-19: a desk whose browser
+        # never started was never stopped)
+        for u in (VIEW_UNIT, ACT_UNIT, VNC_UNIT, FF_UNIT, UNIT):
+            subprocess.run(["systemctl", "--user", "stop", f"{u}.service"], capture_output=True)
+        try:
+            os.unlink(ACT_FILE)
+        except OSError:
+            pass
+        hand_back_signins()
+        print("ok")
+        return
+    if cmd == "return-later":                # (internal) started by `return`
+        return_later(a[0])
+        return
+    if cmd in ("show", "hide"):
+        if cmd == "show":
+            ensure()
+        elif not running():
+            print("ok")
+            return
+        print("ok" if show(cmd == "show") else "the desk window was not found")
+        return
+    if cmd == "activity":
+        activity(a[0] if a else "")
+        return
+    if cmd == "vnc":
+        vnc(a)
+        return
+    desk = Desk()
+    if cmd == "open":
+        new_tab = "--new-tab" in a
+        a = [x for x in a if x != "--new-tab"]
+        open_url(desk, a[0] if a else "", new_tab=new_tab)
+        print("ok")
+        if not no_shot:
+            time.sleep(0.6)
+            desk.save(desk.settled(4.0), note="  (after opening, once it settled)")
+    elif cmd == "run":
+        if not a:
+            die("run needs a command")
+        subprocess.Popen(a, env=desk_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        time.sleep(1.5)
+        print("ok")
+        if not no_shot:
+            desk.save(desk.settled(3.0), note="  (after starting it)")
+    elif cmd == "windows":
+        for w, g in desk.tops():
+            if not desk.is_strip(w):
+                n, c = desk.title(w)
+                print(f"{n or '(no title)'}  [{c}]  {g.width}x{g.height}")
+        print("(the last one is on top)")
+    elif cmd == "raise":
+        got = desk.raise_match(" ".join(a))
+        if not got:
+            die(f"no window with {' '.join(a)!r} on the desk; run `vc-desk windows`")
+        print(f"ok: {got}")
+        if not no_shot:
+            desk.save(desk.settled(), note="  (after raising it)")
+    elif cmd == "bring":
+        bring(desk, " ".join(a), no_shot)
+    elif cmd == "return":
+        give_back(desk, a[0] if a else None)
+    elif cmd == "shot":
+        box = None
+        if "--box" in a:
+            i = a.index("--box")
+            box = a[i + 1:i + 5]
+            if len(box) != 4:
+                die("--box needs X Y W H")
+        desk.tidy()
+        desk.save(desk.grab(), box)
+    elif cmd == "do":
+        parts, cur = [], []
+        for x in a:
+            if x == ",":
+                parts.append(cur)
+                cur = []
+            else:
+                cur.append(x)
+        parts = [p for p in parts + [cur] if p]
+        if not parts:
+            die('do needs actions, e.g. do key ctrl+l , type "example.com" , key enter')
+        for part in parts:
+            fl = {x for x in part[1:] if x.startswith("--")} if part[0] != "type" else set()
+            args = [x for x in part[1:] if part[0] == "type" or not (
+                x.startswith("--") and not x.lstrip("-").replace(".", "").isdigit())]
+            if part[0] == "open":
+                open_url(desk, args[0] if args else "", new_tab="--new-tab" in fl)
+            else:
+                desk.run(part[0], args, fl)
+            time.sleep(0.08)
+        print("ok")
+        if not no_shot:
+            time.sleep(0.25)
+            desk.save(desk.settled(), note="  (after the actions, once it settled)")
+    elif cmd in ("move", "click", "drag", "scroll", "key", "type", "wait"):
+        flags = {x for x in a if x.startswith("--")} if cmd != "type" else set()
+        if cmd != "type":
+            a = [x for x in a if not (x.startswith("--") and not x.lstrip("-").replace(".", "").isdigit())]
+        desk.run(cmd, a, flags)
+        print("ok")
+        if not no_shot and cmd not in ("move", "wait"):
+            time.sleep(0.25)
+            desk.save(desk.settled(), note="  (after the action, once it settled)")
+    else:
+        die(f"unknown command {cmd}; run vc-desk help")
+
+
+if __name__ == "__main__":
+    main()
