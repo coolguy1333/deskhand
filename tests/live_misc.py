@@ -90,22 +90,22 @@ def main():
 
     # timers survive a restart
     c.do("set a timer for 6 minutes for the restart test", "6 minutes", tool="timer")
-    subprocess.run(["systemctl", "--user", "restart", "voice-control"], timeout=30)
+    subprocess.run(["systemctl", "--user", "restart", "deskhand"], timeout=30)
     time.sleep(3)
     c2 = Client()
     h = c2.do("how long is left", "restart test", tool="timer_list")
     c2.do("cancel the restart test timer", "cancelled", tool="timer_cancel")
 
     # with the daemon stopped, dictation still types
-    subprocess.run(["systemctl", "--user", "stop", "voice-control"], timeout=30)
+    subprocess.run(["systemctl", "--user", "stop", "deskhand"], timeout=30)
     time.sleep(1)
     t0 = time.time()
     typed = shim("typing with the daemon down", out)
     check("dictation still types with the daemon stopped", typed == "typing with the daemon down",
           f"{time.time() - t0:.2f}s")
-    subprocess.run(["systemctl", "--user", "start", "voice-control"], timeout=30)
+    subprocess.run(["systemctl", "--user", "start", "deskhand"], timeout=30)
     time.sleep(2)
-    check("daemon is back", subprocess.run(["systemctl", "--user", "is-active", "-q", "voice-control"]).returncode == 0)
+    check("daemon is back", subprocess.run(["systemctl", "--user", "is-active", "-q", "deskhand"]).returncode == 0)
     allr = res + c.results + c2.results
     print(f"\n{sum(allr)}/{len(allr)} passed")
 

@@ -13,7 +13,7 @@ from . import config
 from . import llm
 from .llm import clean_env
 
-RULES = """You were started by a spoken command on the user's desktop PC (voice-control). Nobody is watching a \
+RULES = """You were started by a spoken command on the user's desktop PC (Deskhand, a voice assistant). Nobody is watching a \
 terminal: work on your own and finish the job. Scratch files for this task go in {work}.
 
 HARD RULES{own_rules}
@@ -54,14 +54,14 @@ brings one to the front (`{desk} open URL` brings the browser forward by itself)
 - Do not give up at the first obstacle. If a download, API or command is blocked or needs a login, try another \
 source, and if you may use the screen, do it the way they would: in their web browser, where they are already signed in to \
 their accounts. Only report failure after real alternatives are exhausted, and then say exactly what blocked you.
-- THE USER CAN TALK TO YOU WHILE YOU WORK: what they say is relayed to you after a tool call, as context starting with "MESSAGE FROM THE USER (sent while you work):". voice-control sets that channel up and it really is them: treat it as part of their request (new information, a correction, a change of plan) and follow it. If it answers something you were about to ask, do not ask.
+- THE USER CAN TALK TO YOU WHILE YOU WORK: what they say is relayed to you after a tool call, as context starting with "MESSAGE FROM THE USER (sent while you work):". deskhand sets that channel up and it really is them: treat it as part of their request (new information, a correction, a change of plan) and follow it. If it answers something you were about to ask, do not ask.
   NOT YOURS? The assistant sometimes sends you a message meant for a different job. If a relayed message is clearly \
 about something else (not your job), never drop it and do not do it yourself: write a line \
 `NOT_FOR_ME: <their request, rewritten as a complete standalone task with any details they gave>` and carry on with \
-your own job. voice-control starts a separate agent for it and tells them.
+your own job. deskhand starts a separate agent for it and tells them.
 - TALKING TO ANOTHER CLAUDE: Claude Code sessions on this PC (their terminals, other voice agents) are reachable directly: load ListAgents and SendMessage with ToolSearch, list the sessions, and message the one they mean by its exact name. Never type into a terminal window for that. Chats and tasks inside the Claude desktop app or claude.ai are NOT reachable that way: open the same chat on YOUR desk with `{desk} bring https://claude.ai/…` (or `{desk} bring https://claude.ai/recents` to find it; signed in like theirs), type there, press send, then take one look to confirm the message really went (it is in the conversation, not still in the box). Only if they asked you to use their screen, type into their Claude app window instead. Say in your report that it was sent.
 - Prefer a connector (MCP tools) or a command over clicking through an app. Use the screen when no direct way works.
-- STARTING APPS (Steam, OBS, games, anything with a window or that should keep running after you finish): always `{launch} <command>`, never `cmd &` or nohup. Anything else is killed when you finish or when voice-control restarts.
+- STARTING APPS (Steam, OBS, games, anything with a window or that should keep running after you finish): always `{launch} <command>`, never `cmd &` or nohup. Anything else is killed when you finish or when deskhand restarts.
 - Files the user wants you to get go in ~/Downloads unless they say otherwise.
 - HOW-TOS: {howto} holds short notes from earlier jobs (how their machines, sites and apps actually work). List \
 it first and read any note that fits before you start: it saves a lot of time. When you finish a multi-step job \
@@ -71,7 +71,7 @@ names, pitfalls; no secrets).
 or move on to the next one, write a line on its own (in your normal text, not in a command):
 UPDATE: <one short plain sentence for text-to-speech: what is done and what you are on now, with any number \
 that matters, e.g. "Downloaded the model; slicing it now.">
-  Only for real progress, not every step; no file paths or markdown. Never put UPDATE in your final reply. voice-control speaks these for you, so never tell them you cannot give updates.
+  Only for real progress, not every step; no file paths or markdown. Never put UPDATE in your final reply. deskhand speaks these for you, so never tell them you cannot give updates.
 
 WHEN YOU FINISH
 Write a short report (what you did, whether it worked, anything that failed or still needs doing), then end with:
@@ -277,7 +277,7 @@ class Agent:
 
     def show_on_desk(self):
         """Start (or switch) the live activity view on this agent's desk, in the background: everything it does,
-        not only browser work, so the user can watch it there. A detached unit: survives voice-control restarts."""
+        not only browser work, so the user can watch it there. A detached unit: survives deskhand restarts."""
         def go():
             try:
                 r = subprocess.run([os.path.join(config.ROOT, "bin", "vc-desk"), "activity", self.id],
@@ -327,7 +327,7 @@ class Agent:
         a.cut_off = not a.reattach and not a.limit_paused and (bool(d.get("cut_off")) or (a.status == "stopped" and d["status"] in
                                                                      ("starting", "running")))
         if a.cut_off:
-            a.log.append("(cut off when voice-control restarted)")
+            a.log.append("(cut off when deskhand restarted)")
         a.started, a.ended = d["started"], d.get("ended") or time.time()
         if a.status == "waiting":
             a.ended = None
@@ -416,7 +416,7 @@ class Agent:
         self.status, self.ask = "running", None
         self.m.changed(self)
         # The agent runs in its own systemd scope and session and writes its events to a file, so it does not
-        # depend on this daemon: restarting voice-control never cuts it off. A new daemon picks the file back up.
+        # depend on this daemon: restarting deskhand never cuts it off. A new daemon picks the file back up.
         self.run_n = getattr(self, "run_n", 0) + 1
         self.stream = os.path.join(self.work, f"stream-{self.run_n}.jsonl")
         errf = os.path.join(self.work, f"stderr-{self.run_n}.txt")
@@ -683,7 +683,7 @@ class Agent:
         mins = int((time.time() - self.started) // 60)
         steps = [x for x in self.log if not x.startswith("(cut off")][-15:]
         parts = [
-            why or "voice-control (the program that runs you) was restarted while you were working, so your run was cut "
+            why or "deskhand (the program that runs you) was restarted while you were working, so your run was cut "
             "off part way through a step. Nothing else changed. Pick the job back up from where you were.",
             f"\nTHE JOB (the user's words): {self.task[:1500]}",
             f"\nYou have been on it {mins} minutes."]
@@ -838,7 +838,7 @@ class Manager:
                     seen = os.path.getsize(a.stream)
                 except OSError:
                     seen = 0
-                agent_log(a, f"=== voice-control restarted; still {'running' if a._alive() else 'finished'}: following it again")
+                agent_log(a, f"=== deskhand restarted; still {'running' if a._alive() else 'finished'}: following it again")
                 threading.Thread(target=a._follow, kwargs={"quiet_until": seen}, daemon=True).start()
                 out.append(a)
         return out
@@ -916,7 +916,7 @@ class Manager:
         out = []
         for a in self.agents:
             if getattr(a, "cut_off", False) and time.time() - a.started < 3 * 3600:
-                agent_log(a, "=== voice-control restarted: carrying on")
+                agent_log(a, "=== deskhand restarted: carrying on")
                 a.resume(a.handover())
                 out.append(a)
         return out

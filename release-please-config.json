@@ -7,7 +7,7 @@
   "packages": {
     ".": {
       "release-type": "simple",
-      "package-name": "voice-control",
+      "package-name": "deskhand",
       "version-file": "VERSION",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [

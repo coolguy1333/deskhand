@@ -1,6 +1,6 @@
-# voice-control
+# Deskhand
 
-**Talk to your Linux desktop.** Hold a key, say what you want, let go. voice-control turns the volume
+**Talk to your Linux desktop.** Hold a key, say what you want, let go. Deskhand turns the volume
 down, plays the right playlist, moves a window, sets a timer, answers a question out loud, or hands a real
 job ("find that video from November and upload it", "why is my website down?") to a
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) agent that works on its own hidden desktop
@@ -71,23 +71,23 @@ gkeybind setup; any tool that runs a command on key down and key up works).
 
 ### From a release (any distro)
 
-Download `voice-control-vX.Y.Z-linux.tar.gz` from the
-[latest release](https://github.com/coolguy1333/voice-control/releases/latest), then:
+Download `deskhand-vX.Y.Z-linux.tar.gz` from the
+[latest release](https://github.com/coolguy1333/deskhand/releases/latest), then:
 
 ```sh
-tar -xzf voice-control-v*-linux.tar.gz
-cd voice-control-v*/
+tar -xzf deskhand-v*-linux.tar.gz
+cd deskhand-v*/
 ./install.sh --check     # shows what is installed and what is missing
 ./install.sh --tts       # installs it for your user, with the Kokoro voice (~340 MB)
-voice-control start
+deskhand start
 ```
 
 ### Debian / Ubuntu
 
 ```sh
-sudo apt install ./voice-control_X.Y.Z_all.deb
-voice-control-install --tts
-voice-control start
+sudo apt install ./deskhand_X.Y.Z_all.deb
+deskhand-install --tts
+deskhand start
 ```
 
 ### Arch / CachyOS / Manjaro
@@ -95,18 +95,18 @@ voice-control start
 Each release has a `PKGBUILD` with the checksum filled in:
 
 ```sh
-mkdir voice-control && cd voice-control
-curl -LO https://github.com/coolguy1333/voice-control/releases/latest/download/PKGBUILD
+mkdir deskhand && cd deskhand
+curl -LO https://github.com/coolguy1333/deskhand/releases/latest/download/PKGBUILD
 makepkg -si
-voice-control-install --tts
-voice-control start
+deskhand-install --tts
+deskhand start
 ```
 
 ### From a git clone (to hack on it)
 
 ```sh
-git clone https://github.com/coolguy1333/voice-control.git
-cd voice-control
+git clone https://github.com/coolguy1333/deskhand.git
+cd deskhand
 ./install.sh --in-place --tts
 ```
 
@@ -114,13 +114,13 @@ cd voice-control
 
 It never uses sudo. For your user it:
 
-- copies the app to `~/.local/share/voice-control/app` (a package's `/usr/share/voice-control` or an
-  `--in-place` clone is used as is) and links `voice-control` into `~/.local/bin`;
-- writes the systemd user unit `voice-control.service`, a menu entry and a login autostart entry
+- copies the app to `~/.local/share/deskhand/app` (a package's `/usr/share/deskhand` or an
+  `--in-place` clone is used as is) and links `deskhand` into `~/.local/bin`;
+- writes the systemd user unit `deskhand.service`, a menu entry and a login autostart entry
   (`--no-autostart` to skip);
-- writes `~/.config/voice-control/settings.json` and `agent-rules.md` from the examples if they don't exist;
+- writes `~/.config/deskhand/settings.json` and `agent-rules.md` from the examples if they don't exist;
 - points hotscribe's typing command (`HOTSCRIBE_TYPE_CMD` in `~/.config/hotscribe/config.env`) at
-  voice-control's shim, keeping a backup (`--no-hotscribe` to skip). The shim asks the daemon about each
+  Deskhand's shim, keeping a backup (`--no-hotscribe` to skip). The shim asks the daemon about each
   piece of dictated text; if the daemon isn't running, text is typed as usual, so dictation never breaks;
 - `--tts`: a Python venv with kokoro-onnx and the Kokoro model files (checksums verified);
 - `--local-model`: a private `ollama serve` on 127.0.0.1:11435 (`vc-ollama.service`) and the local model.
@@ -132,7 +132,7 @@ memory and logs stay.
 
 Everything personal lives in your own files, never in the code:
 
-- **`~/.config/voice-control/settings.json`**: overrides for the defaults in [`vc/config.py`](vc/config.py).
+- **`~/.config/deskhand/settings.json`**: overrides for the defaults in [`vc/config.py`](vc/config.py).
   The useful ones to start with (see [`examples/settings.example.json`](examples/settings.example.json)):
   - `talk_key`: what the panel and help call the key you hold (default `G4`).
   - `monitors`: your screens by KDE output name (`kscreen-doctor -o`), as `left` and `main`, with the words
@@ -146,20 +146,20 @@ Everything personal lives in your own files, never in the code:
     Xwayland with its own Firefox).
   - `voice`, `voice_speed`, `wake_words`, `hold_mode`, models and effort: most are also on the panel's
     Settings tab.
-- **`~/.config/voice-control/agent-rules.md`**: your own hard rules, added to every agent's instructions
+- **`~/.config/deskhand/agent-rules.md`**: your own hard rules, added to every agent's instructions
   (for example "never reboot the servers", "always ask before starting a 3D print").
-- **`~/.local/share/voice-control/howto/`**: short notes agents read before a job and write after one
+- **`~/.local/share/deskhand/howto/`**: short notes agents read before a job and write after one
   (how your printer, sites and apps actually work). They get better at your setup over time.
-- **Memory**: "remember that …" stores facts in `~/.local/state/voice-control/memory.json`.
+- **Memory**: "remember that …" stores facts in `~/.local/state/deskhand/memory.json`.
 
 ## Using it
 
 ```sh
-voice-control start                      # start the daemon (systemd user service) and the panel
-voice-control do "set chat to 60"        # run a request without speaking
-voice-control watch                      # live events
-voice-control state                      # the daemon's state as JSON
-voice-control stop
+deskhand start                      # start the daemon (systemd user service) and the panel
+deskhand do "set chat to 60"        # run a request without speaking
+deskhand watch                      # live events
+deskhand state                      # the daemon's state as JSON
+deskhand stop
 ```
 
 The panel is a normal window: put it wherever you like and the desktop remembers it. Only if you set
@@ -206,9 +206,9 @@ Details for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `bin/vc-agent-view` | the "watch live" window |
 | `panel/panel.py` | the touch panel and tray icon |
 
-Settings are in `~/.config/voice-control/`, state and logs in `~/.local/state/voice-control/`
+Settings are in `~/.config/deskhand/`, state and logs in `~/.local/state/deskhand/`
 (`history.jsonl`, `memory.json`, `logs/daemon.log`, `logs/agents.log`, `agents/<id>/` scratch folders kept
-30 days), voices and the local model in `~/.local/share/voice-control/`.
+30 days), voices and the local model in `~/.local/share/deskhand/`.
 
 ## Development
 

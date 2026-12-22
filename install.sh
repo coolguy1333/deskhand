@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-# voice-control installer, for the current user. Safe to re-run. It never runs sudo:
+# deskhand installer, for the current user. Safe to re-run. It never runs sudo:
 # when something needs root it prints the command for you to run.
 #
-#   ./install.sh                 copy the app to ~/.local/share/voice-control/app (from a system package:
-#                                use /usr/share/voice-control as is), link `voice-control` into ~/.local/bin,
+#   ./install.sh                 copy the app to ~/.local/share/deskhand/app (from a system package:
+#                                use /usr/share/deskhand as is), link `deskhand` into ~/.local/bin,
 #                                write the systemd user unit, the login autostart entry and the menu entry,
 #                                write example settings, and hook into hotscribe's typing command
 #   ./install.sh --in-place      run from this folder instead of copying it (for a git clone you develop in)
 #   ./install.sh --tts           also set up the voice: a Python venv with kokoro-onnx + the Kokoro model files
-#                                (~340 MB) in ~/.local/share/voice-control/tts
+#                                (~340 MB) in ~/.local/share/deskhand/tts
 #   ./install.sh --local-model   also set up the offline fallback: a private ollama on :11435 (needs ollama
 #                                installed) and pull the local model (qwen3.5:9b, ~6.6 GB)
 #   ./install.sh --no-hotscribe  don't touch hotscribe's config (you wire the typing command yourself)
-#   ./install.sh --no-autostart  don't start voice-control at login
+#   ./install.sh --no-autostart  don't start deskhand at login
 #   ./install.sh --check         only check what is installed and what is missing
 #   ./install.sh --uninstall     remove the links, units and menu entries this script made and unhook
 #                                hotscribe (settings, memory and logs in ~/.config / ~/.local/state stay)
 #
-# Paths: settings in ~/.config/voice-control, state and logs in ~/.local/state/voice-control,
-# voices and the local model in ~/.local/share/voice-control.
+# Paths: settings in ~/.config/deskhand, state and logs in ~/.local/state/deskhand,
+# voices and the local model in ~/.local/share/deskhand.
 set -euo pipefail
 
 SRC=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
-CONFIG_DIR=$XDG_CONFIG_HOME/voice-control
-DATA_DIR=$XDG_DATA_HOME/voice-control
+CONFIG_DIR=$XDG_CONFIG_HOME/deskhand
+DATA_DIR=$XDG_DATA_HOME/deskhand
 BIN_DIR=$HOME/.local/bin
 UNIT_DIR=$XDG_CONFIG_HOME/systemd/user
-AUTOSTART=$XDG_CONFIG_HOME/autostart/voice-control.desktop
-MENU=$XDG_DATA_HOME/applications/voice-control.desktop
+AUTOSTART=$XDG_CONFIG_HOME/autostart/deskhand.desktop
+MENU=$XDG_DATA_HOME/applications/deskhand.desktop
 HOTSCRIBE_CONFIG=$XDG_CONFIG_HOME/hotscribe/config.env
 TTS_DIR=$DATA_DIR/tts
 # Kokoro voice model files (kokoro-onnx's own release), checked against these sums
@@ -63,7 +63,7 @@ done
 
 [[ $EUID -ne 0 ]] || die "run this as your own user, not root (it sets up per-user services)"
 
-# Where the app lives: a system package installs it read-only under /usr/share/voice-control and is used as is.
+# Where the app lives: a system package installs it read-only under /usr/share/deskhand and is used as is.
 if [[ $SRC == /usr/* || $inplace == 1 ]]; then
   APP=$SRC
 else
@@ -129,7 +129,7 @@ check() {
     say "  -        layer-shell-qt  (optional: the assistant's own pointer overlay)"
   fi
   if [[ -x $TTS_DIR/venv/bin/python ]]; then say "Voice: installed ($TTS_DIR)"; else say "Voice: not set up (run ./install.sh --tts)"; fi
-  if [[ -f $HOTSCRIBE_CONFIG ]] && grep -q "^HOTSCRIBE_TYPE_CMD=.*voice-control" "$HOTSCRIBE_CONFIG"; then
+  if [[ -f $HOTSCRIBE_CONFIG ]] && grep -q "^HOTSCRIBE_TYPE_CMD=.*deskhand" "$HOTSCRIBE_CONFIG"; then
     say "hotscribe: hooked"
   else
     say "hotscribe: not hooked yet"
@@ -144,19 +144,19 @@ hotscribe_hook() {
     warn "no $HOTSCRIBE_CONFIG yet: install hotscribe first (its install.sh writes it), then re-run this"
     return 0
   fi
-  cp -p "$HOTSCRIBE_CONFIG" "$HOTSCRIBE_CONFIG.before-voice-control"
+  cp -p "$HOTSCRIBE_CONFIG" "$HOTSCRIBE_CONFIG.before-deskhand"
   if grep -q '^HOTSCRIBE_TYPE_CMD=' "$HOTSCRIBE_CONFIG"; then
     sed -i "s|^HOTSCRIBE_TYPE_CMD=.*|HOTSCRIBE_TYPE_CMD=\"$cmd\"|" "$HOTSCRIBE_CONFIG"
   else
-    printf '\n# voice-control: every dictated piece of text goes past the assistant first\nHOTSCRIBE_TYPE_CMD="%s"\n' "$cmd" >> "$HOTSCRIBE_CONFIG"
+    printf '\n# deskhand: every dictated piece of text goes past the assistant first\nHOTSCRIBE_TYPE_CMD="%s"\n' "$cmd" >> "$HOTSCRIBE_CONFIG"
   fi
-  say "hotscribe now types through voice-control (old config saved as config.env.before-voice-control)"
+  say "hotscribe now types through deskhand (old config saved as config.env.before-deskhand)"
 }
 
 hotscribe_unhook() {
   [[ -f $HOTSCRIBE_CONFIG ]] || return 0
-  if grep -q '^HOTSCRIBE_TYPE_CMD=.*voice-control' "$HOTSCRIBE_CONFIG"; then
-    sed -i '/^# voice-control: every dictated piece/d; /^HOTSCRIBE_TYPE_CMD=.*voice-control/d' "$HOTSCRIBE_CONFIG"
+  if grep -q '^HOTSCRIBE_TYPE_CMD=.*deskhand' "$HOTSCRIBE_CONFIG"; then
+    sed -i '/^# deskhand: every dictated piece/d; /^HOTSCRIBE_TYPE_CMD=.*deskhand/d' "$HOTSCRIBE_CONFIG"
     say "hotscribe types by itself again"
   fi
 }
@@ -213,13 +213,13 @@ install_app() {
   mkdir -p "$BIN_DIR" "$UNIT_DIR" "$CONFIG_DIR" "$DATA_DIR/howto" "$(dirname "$MENU")"
   chmod 700 "$CONFIG_DIR"
   if [[ $APP != /usr/* ]]; then
-    ln -sfn "$APP/bin/voice-control" "$BIN_DIR/voice-control"
+    ln -sfn "$APP/bin/deskhand" "$BIN_DIR/deskhand"
   fi
   local exe
-  exe=$(command -v voice-control || echo "$BIN_DIR/voice-control")
-  sed "s|@APP@|$APP|" "$APP/systemd/voice-control.service" > "$UNIT_DIR/voice-control.service"
+  exe=$(command -v deskhand || echo "$BIN_DIR/deskhand")
+  sed "s|@APP@|$APP|" "$APP/systemd/deskhand.service" > "$UNIT_DIR/deskhand.service"
   systemctl --user daemon-reload 2>/dev/null || warn "systemctl --user daemon-reload failed (no user session?)"
-  sed "s|^Exec=.*|Exec=$exe start|" "$APP/desktop/voice-control.desktop" > "$MENU"
+  sed "s|^Exec=.*|Exec=$exe start|" "$APP/desktop/deskhand.desktop" > "$MENU"
   if [[ $autostart == 1 ]]; then
     mkdir -p "$(dirname "$AUTOSTART")"
     cp "$MENU" "$AUTOSTART"
@@ -233,24 +233,24 @@ install_app() {
   [[ $tts == 1 ]] && setup_tts
   [[ $localmodel == 1 ]] && setup_local_model
   say ""
-  check || warn "some required programs are missing (above); voice-control won't fully work until they are installed"
+  check || warn "some required programs are missing (above); deskhand won't fully work until they are installed"
   say ""
   say "Done. Next:"
   say "  1. edit $CONFIG_DIR/settings.json (your monitors, home for the weather, the talk key's name)"
   say "     and $CONFIG_DIR/agent-rules.md (your own rules for every agent)"
-  say "  2. voice-control start      (starts the daemon and opens the panel; it also starts at login)"
+  say "  2. deskhand start      (starts the daemon and opens the panel; it also starts at login)"
   [[ -x $TTS_DIR/venv/bin/python ]] || say "  3. ./install.sh --tts     for spoken answers"
 }
 
 uninstall_app() {
-  systemctl --user stop voice-control.service 2>/dev/null || true
+  systemctl --user stop deskhand.service 2>/dev/null || true
   systemctl --user disable --now vc-ollama.service 2>/dev/null || true
-  rm -f "$UNIT_DIR/voice-control.service" "$UNIT_DIR/vc-ollama.service" "$AUTOSTART" "$MENU"
-  if [[ -L $BIN_DIR/voice-control ]]; then rm -f "$BIN_DIR/voice-control"; fi
+  rm -f "$UNIT_DIR/deskhand.service" "$UNIT_DIR/vc-ollama.service" "$AUTOSTART" "$MENU"
+  if [[ -L $BIN_DIR/deskhand ]]; then rm -f "$BIN_DIR/deskhand"; fi
   systemctl --user daemon-reload 2>/dev/null || true
   hotscribe_unhook
   if [[ $APP == "$DATA_DIR/app" && -d $APP ]]; then rm -rf "$APP"; fi
-  say "removed. Settings ($CONFIG_DIR), state (~/.local/state/voice-control) and voices ($DATA_DIR) were kept."
+  say "removed. Settings ($CONFIG_DIR), state (~/.local/state/deskhand) and voices ($DATA_DIR) were kept."
 }
 
 case $mode in

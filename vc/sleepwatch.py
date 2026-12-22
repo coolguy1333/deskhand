@@ -415,7 +415,7 @@ def tell(app, msg, always=False):
 
 
 def _notify(msg):
-    subprocess.Popen(["notify-send", "-a", "Voice Control", "-i", "system-suspend", "Sleep after upload", msg],
+    subprocess.Popen(["notify-send", "-a", "Deskhand", "-i", "system-suspend", "Sleep after upload", msg],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

@@ -1,6 +1,6 @@
 #!/bin/bash
-# PostToolUse hook for voice-control agents: hands the agent anything the user said to it while it works.
-# voice-control appends the user's words to $VC_AGENT_INBOX; this delivers them once, as context after a tool call.
+# PostToolUse hook for deskhand agents: hands the agent anything the user said to it while it works.
+# deskhand appends the user's words to $VC_AGENT_INBOX; this delivers them once, as context after a tool call.
 f="${VC_AGENT_INBOX:-}"
 [ -n "$f" ] && [ -s "$f" ] || exit 0
 t="$f.$$"

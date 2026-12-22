@@ -16,8 +16,8 @@ import threading
 import time
 
 HOLD_MAX = 25.0
-_DEVS = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control", "his-keyboards")
-RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+_DEVS = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand", "his-keyboards")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 
 
 # ------------------------------------------------------------------ windows (KWin scripting)
@@ -76,7 +76,7 @@ HIS_INPUT = os.path.join(RUN, "his-input")
 
 
 def watch_his_input():
-    """(voice-control daemon thread) Touch HIS_INPUT whenever the user uses their own keyboard or mouse: only WHEN, never
+    """(deskhand daemon thread) Touch HIS_INPUT whenever the user uses their own keyboard or mouse: only WHEN, never
     what. KDE's idle time cannot tell: an agent's clicks reset it too."""
     import evdev
     while True:
@@ -237,7 +237,7 @@ class Hold:
             for d in self.devs:                             # a replay keyboard only when they typed meanwhile
                 if any(p == d.path for p, *_ in buf):
                     try:
-                        self.clones[d.path] = self._uinput.from_device(d, name="voice-control replay")
+                        self.clones[d.path] = self._uinput.from_device(d, name="deskhand replay")
                     except Exception:  # noqa: BLE001
                         pass
             time.sleep(0.15)                                # let the compositor take the new device

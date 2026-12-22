@@ -88,7 +88,7 @@ def main():
             c.do("what's the weather", "feels like", tool="weather")
             c.do("good morning", tool="briefing")
             c.do("say that again", tool="repeat")
-            c.do("note that this is a voice control test note", "noted", tool="note")
+            c.do("note that this is a deskhand test note", "noted", tool="note")
             c.do("read my notes", "test note", tool="notes_read")
         if "audio" in groups:
             c.do("what's my chat volume", "chat is at", tool="volume_query")

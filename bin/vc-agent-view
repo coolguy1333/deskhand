@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Watch a voice-control agent live in a terminal: vc-agent-view <agent id> [--desk]
+"""Watch a deskhand agent live in a terminal: vc-agent-view <agent id> [--desk]
 
 Looks and works like the Claude Code terminal in fullscreen mode (the agent IS a Claude Code session): same header,
 ● lines, ⎿ results, folded "Read 2 files, ran 3 shell commands" groups, spinner, / menu, permission box, ctrl+o.
@@ -37,10 +37,10 @@ import time
 import unicodedata
 from datetime import datetime
 
-RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "voice-control")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 SOCK = os.path.join(RUN, "daemon.sock")
-SAVED = os.path.expanduser("~/.local/state/voice-control/agents.json")
-CFG_FILE = os.path.expanduser("~/.config/voice-control/agent-view.json")    # this window's own settings
+SAVED = os.path.expanduser("~/.local/state/deskhand/agents.json")
+CFG_FILE = os.path.expanduser("~/.config/deskhand/agent-view.json")    # this window's own settings
 CFG = {"pictures": True, "picture_size": "large", "mouse": True}
 MODELS, EFFORTS = ("haiku", "sonnet", "opus", "fable"), ("low", "medium", "high", "xhigh", "max")
 HOME = os.path.expanduser("~")
@@ -101,7 +101,7 @@ _RUNS = "the agent runs without a terminal (claude -p), so there is nothing to d
 NOT_HERE = {
     "compact": "Claude Code compacts the agent's context by itself when it gets full",
     "rewind": "the agent's file changes can't be rolled back from here",
-    "permissions": "agents run in auto mode, and voice-control asks you before anything destructive",
+    "permissions": "agents run in auto mode, and deskhand asks you before anything destructive",
     "mcp": _RUNS, "hooks": _RUNS, "memory": "its memory is Claude Code's memory: ask it to remember",
     "login": "sign in with `claude auth login` in a normal terminal", "logout": _RUNS, "init": "ask the agent to do it",
     "review": "ask the agent to review", "security-review": "ask the agent to do it", "ide": _RUNS, "vim": _RUNS,
@@ -1092,7 +1092,7 @@ class View:
         return got
 
     def read_inbox(self):
-        """voice-control keeps what the user said to a working agent in <work>/inbox.txt until the agent has read it."""
+        """deskhand keeps what the user said to a working agent in <work>/inbox.txt until the agent has read it."""
         work = (self.agent or {}).get("work")
         try:
             new = []
@@ -1331,7 +1331,7 @@ class View:
             self.cur.scroll = 0
             self.read_inbox()
         else:
-            self.say("✕ Couldn't reach voice-control.", RED, 6)
+            self.say("✕ Couldn't reach deskhand.", RED, 6)
 
     def send_queued(self):
         r = daemon({"op": "agent_send_queued", "id": self.aid})
@@ -1343,7 +1343,7 @@ class View:
             self.say(r.get("say", "Nothing queued."), DIM)
             self.read_inbox()
         else:
-            self.say("✕ Couldn't reach voice-control (it may need a restart for ctrl+enter on queued messages).", RED, 6)
+            self.say("✕ Couldn't reach deskhand (it may need a restart for ctrl+enter on queued messages).", RED, 6)
 
     def submit(self, now=False):
         files = self.files()
@@ -1744,8 +1744,8 @@ class View:
     @staticmethod
     def set_error(r):
         if r.get("error") == "unknown op":
-            return "voice-control needs a restart before this works (it was started before this command existed)."
-        return r.get("error") or "Couldn't reach voice-control."
+            return "deskhand needs a restart before this works (it was started before this command existed)."
+        return r.get("error") or "Couldn't reach deskhand."
 
     @staticmethod
     def next_run_note(status):
@@ -1782,7 +1782,7 @@ class View:
                          + (f" · resets {r['resets']}" if r.get("resets") else ""), ""))
         if (u.get("limits") or {}).get("warning"):
             rows.append((u["limits"]["warning"], AMBER))
-        self.local(cmd, rows or [("Couldn't get usage from voice-control.", RED)])
+        self.local(cmd, rows or [("Couldn't get usage from deskhand.", RED)])
 
     def c_todos(self, cmd, arg):
         rows = []
@@ -1855,7 +1855,7 @@ class View:
             return self.local(cmd, [("Stop this agent for good? Type /stop again within 10 s to confirm.", AMBER)])
         self.stop_armed = 0
         r = daemon({"op": "agent_stop", "id": self.aid, "via": "watch window /stop"})
-        self.local(cmd, [("Stopped." if r.get("ok") else "Couldn't reach voice-control.", GREEN if r.get("ok") else RED)])
+        self.local(cmd, [("Stopped." if r.get("ok") else "Couldn't reach deskhand.", GREEN if r.get("ok") else RED)])
 
     def c_desk(self, cmd, arg):
         a = self.agent or {}
