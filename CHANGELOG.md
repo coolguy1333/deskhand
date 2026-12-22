@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.0](https://github.com/coolguy1333/deskhand/compare/v1.0.0...v1.1.0) (2026-12-22)
+
+
+### Features
+
+* agents can ask questions that are not just yes or no ([3618ebe](https://github.com/coolguy1333/deskhand/commit/3618ebee6e2cb11f7015e6ed008fef9de14eff7b))
+* agents can ask questions that are not just yes or no ([d40134e](https://github.com/coolguy1333/deskhand/commit/d40134e1383ac3ba0541c88c8cb4c57bffe70a40))
+* much faster screen and desk control, with a change report ([d996677](https://github.com/coolguy1333/deskhand/commit/d99667756c593ec93108d6f1d3f4e93a9a86836f))
+* much faster screen and desk control, with a change report ([a5f642e](https://github.com/coolguy1333/deskhand/commit/a5f642e6d683065214727e9f6cbe72149c286bec))
+
 ## 1.0.0 (2026-12-22)
 
 
