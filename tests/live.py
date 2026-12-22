@@ -3,6 +3,9 @@
 
 It speaks aloud and briefly changes volumes/brightness; everything it touches is put back at the end.
 Usage: tests/live.py [group ...]   groups: basic audio screen music timers apps custom power ask
+
+Runs against a real running daemon on your own desktop; some checks assume optional pieces (Audio Mixer
+channels, a soundboard, Spotifast playlists, a touchscreen, Steam games) and fail without them.
 """
 import json
 import os
@@ -112,7 +115,7 @@ def main():
             before = tools.now_playing()
             c.do("what's playing", tool="now_playing", want_ok=bool(before and before["title"]))
             c.do("what are my daily mixes", "daily mix", tool="playlist_list")
-            c.do("what kind of playlist is jams", "jams", tool="playlist_describe")
+            c.do("what kind of playlist is workout", "workout", tool="playlist_describe")
             c.do("shuffle on", "shuffle is on", tool="spotify_mode")
             c.do("turn off shuffle", "shuffle is off", tool="spotify_mode")
             if before and before["status"] == "Playing":

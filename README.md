@@ -29,7 +29,7 @@ It is built for **KDE Plasma 6 on Wayland** and sits on top of
 
 ```
 Sound    "turn chat up a little", "music to 40", "mute my mic", "I can't hear my friends"
-Music    "play some jams", "something chill", "play <song> by <artist>", "not that one", "skip"
+Music    "play something upbeat", "something chill", "play <song> by <artist>", "not that one", "skip"
 Screens  "dim the left monitor to 30", "night mode on", "blank my screens", "take a screenshot", "lock"
 Looking  "what's on my left monitor", "read me that error", "move Steam to the main monitor"
 Time     "set a timer for 20 minutes", "alarm for 7 am", "remind me at 5 to call back"
@@ -41,10 +41,16 @@ Yours    "game mode should set chat to 60 and open Steam", "make that a command"
 Sleep    "put the PC to sleep when my upload is done"
 ```
 
-Some tools talk to specific apps and simply say so when the app isn't there: the sound tools use the
-[Audio Mixer](https://github.com/coolguy1333/Audio-Mixer) socket (channels System, Music, Browser, Chat,
-Games, Soundboard, Mic), music uses the Spotifast player's command line, Discord mute/deafen uses Vesktop,
-games come from your Steam library.
+Sound works with plain PipeWire/PulseAudio (`pactl`): the default output, the default mic, or the
+streams of an app ("music" = Spotify and other players, "chat" = Discord, Teams, Zoom…, "browser", "games").
+A few tools talk to specific apps and say so when the app isn't there:
+
+- [Audio Mixer](https://github.com/coolguy1333/Audio-Mixer), if it runs, adds separate mixes (headphones,
+  speakers, recording), profiles ("game mode"), effects and a soundboard.
+- Music search, your playlists, likes, shuffle and seeking use the Spotifast player's command line;
+  play/pause/skip work with any player (MPRIS).
+- Discord mute/deafen/leave uses the Vesktop client (the official app has no command line for it).
+- Games come from your Steam library.
 
 ## Requirements
 
@@ -135,7 +141,9 @@ Everything personal lives in your own files, never in the code:
   - `weather`: `name`, `lat`, `lon`, `units` (`imperial` or `metric`) for "what's the weather".
   - `ssh_hosts`: `{"alias": "Display name"}` so the panel can show where an agent is working.
   - `ask_mcp`: read-only MCP tools (e.g. a status connector you added in Claude) a spoken question may use.
-  - `app_aliases`: spoken name → the app's name in its `.desktop` file.
+  - `app_aliases`: spoken name → the app's name in its `.desktop` file (e.g. `{"discord": "Vesktop"}`).
+  - `agent_desks`: how many agents may each have their own hidden desk at once (default 4; each is an
+    Xwayland with its own Firefox).
   - `voice`, `voice_speed`, `wake_words`, `hold_mode`, models and effort: most are also on the panel's
     Settings tab.
 - **`~/.config/voice-control/agent-rules.md`**: your own hard rules, added to every agent's instructions
@@ -154,7 +162,9 @@ voice-control state                      # the daemon's state as JSON
 voice-control stop
 ```
 
-The panel has three tabs: **Now** (what it heard and said, running agents with "Watch live" and Stop, timers),
+The panel is a normal window: put it wherever you like and the desktop remembers it. Only if you set
+`touch_output` (a small touchscreen) does it dock itself, frameless, in that screen's top-right corner.
+It has three tabs: **Now** (what it heard and said, running agents with "Watch live" and Stop, timers),
 **Activity** (every request, agent and Claude session today and before) and **Settings**. "Watch live"
 opens a Claude Code look-alike terminal that follows the agent's session: you can scroll it, read its
 screenshots, see its subagents, and type to the agent (Enter = after its current step, Ctrl+Enter = now,

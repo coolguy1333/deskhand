@@ -100,7 +100,7 @@ if __name__ == "__main__":
 
 
 class DeskFor(unittest.TestCase):
-    """12-21: five agents ran out of four desks and two pairs shared one. Now the limit is the agent_desks setting."""
+    """Agents never share a desk: the limit is the agent_desks setting."""
 
     def pick(self, n_agents, limit):
         from vc import agents as agents_mod
@@ -130,5 +130,5 @@ class DeskFor(unittest.TestCase):
 
     def test_setting_clamped(self):
         self.assertEqual(config.desk_limit({"agent_desks": 50}), 12)
-        self.assertEqual(config.desk_limit({"agent_desks": "x"}), 8)
-        self.assertEqual(config.desk_limit({}), 8)
+        self.assertEqual(config.desk_limit({"agent_desks": "x"}), 4)
+        self.assertEqual(config.desk_limit({}), 4)

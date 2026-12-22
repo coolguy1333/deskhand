@@ -1,4 +1,4 @@
-"""voice-control daemon: decides whether a G4 press is dictation or a command, then runs commands.
+"""voice-control daemon: decides whether a talk-key press is dictation or a command, then runs commands.
 
 Talks to: the ydotool shim (every piece of dictated text passes through here), the panel, and the CLI,
 all over one unix socket with JSON lines.
@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -359,12 +360,12 @@ class App:
 
     DESK_GRACE = 120          # after the last agent on it finished: time to see the result
     DESK_WAITING_KEEP = 3600  # its agent waits for the user (often a sign-in ON the desk): kept this long unused
-    DESK_STALLED_KEEP = 900   # its agent is alive but Claude is out (12-20: desk 1 sat idle 1 h 18 min that way)
+    DESK_STALLED_KEEP = 900   # its agent is alive but Claude is out (don't sit idle for hours)
 
     def desk_idle_check(self):
         """Each agent desk (and its browser, with every tab) is shut down when nobody uses it.
         Kept: while the user has it on their screen (vc-desk-view), and while its agent is really at work (process alive and
-        Claude up; the desk shows ALL of its work, 12-19). A waiting agent keeps it 1 h unused, an agent stalled by
+        Claude up; the desk shows ALL of its work). A waiting agent keeps it 1 h unused, an agent stalled by
         Claude's limit 15 min; otherwise it closes 2 min after its last agent finished and nothing used it."""
         now = time.time()
         for n in range(1, config.MAX_DESKS + 1):
@@ -498,19 +499,19 @@ class App:
             t = dict(t, last=True)
         else:
             t["due"] = max(t["due"] + every, now + 30) if now - t["due"] > every else t["due"] + every
-        task = t.get("task") or t.get("label") or "the 3D prints"
+        task = t.get("task") or t.get("label") or "the job they asked about"
         busy = [a for a in self.agents.running() if a.title.startswith("Check-in:") and a.title != sleepwatch.TITLE]
         if busy:
             log(f"check-in skipped, previous one still running: {task}")
             self._save_timers()
             return
-        prompt = (f"This is a scheduled check-in the user asked for (every {tools.spoken_duration(every)}): {task}. "
+        prompt = (f"This is a scheduled check-in the user set up (every {tools.spoken_duration(every)}): {task}. "
                   "Look quickly and read-only (use the how-to notes: they say where to look, e.g. a "
-                  "printer's web page on the agent desk, or a connector if one is available). Do NOT start, stop or change "
-                  "anything. Report each active job in one short sentence: printer, what, percent done, time left, "
-                  "any problem. If a print just finished or failed, say so first. If nothing is running, say that in "
+                  "machine's web page on the agent desk, or a connector if one is available). Do NOT start, stop or change "
+                  "anything. Report each active job in one short sentence: what it is, how far along, time left, "
+                  "any problem. If a job just finished or failed, say so first. If nothing is running, say that in "
                   "one sentence. Keep the whole report under 40 words and end with SPOKEN: <that sentence>. If there "
-                  "is nothing left to check on (no print running or queued), put the line NOTHING_ACTIVE before "
+                  "is nothing left to check on (nothing running or queued), put the line NOTHING_ACTIVE before "
                   "SPOKEN: the check-ins then stop by themselves."
                   + (" This is the last scheduled check-in." if t.get("last") else ""))
         try:
@@ -585,7 +586,7 @@ class App:
                 if t.get("kind") == "checkin":
                     self._run_checkin(t)
                     continue
-                if t.get("kind") == sleepwatch.KIND:      # "sleep when my upload is done" (12-20)
+                if t.get("kind") == sleepwatch.KIND:      # "sleep when my upload is done"
                     sleepwatch.tick(self, t)
                     continue
                 self.timers = [x for x in self.timers if x is not t]     # (a tool thread may have replaced the list)
@@ -605,7 +606,7 @@ class App:
         if due:
             self._save_timers()
 
-    # ------------------------------------------------------------------ G4 presses
+    # ------------------------------------------------------------------ talk-key presses
     def on_unit_state(self, st):
         prev, self.unit_state = self.unit_state, st
         if st in ("activating", "active") and self.press is not None and (
@@ -798,7 +799,7 @@ class App:
                                                 -a.started))
             if rec and score(ranked[0], w) >= need:
                 return ranked[0]     # a tie goes to the live / newest of the tied ones, never to an unrelated one
-        # 12-19: one saved for later (paused by the usage limit over a day) only when they clearly name it
+        # one saved for later (paused by the usage limit over a day) only when they clearly name it
         if shelf:
             ns = [types.SimpleNamespace(id=d.get("id"), title=d.get("title", ""), task=d.get("task", ""),
                                         spoken=d.get("spoken", "")) for d in shelf]
@@ -935,7 +936,8 @@ class App:
             self.emit({"event": "note", "text": "I didn't catch that."})
             self.set_status(self._idle_status())
             return
-        # "Hey Q, …" / "Q, open Steam" / "QopenSteam": the user addressing the assistant, misheard
+        # a misheard wake word ("Hey Q, …" / "Q, open Steam" / "QopenSteam") or "Claude, …": the user addressing the
+        # assistant, not part of the request
         text = re.sub(r"^(?:(?:hey|okay|ok|also|so)[,.]?\s+)?(?:q|cue|queue|claude)[,.]\s*", "", text, flags=re.I) or text
         text = re.sub(r"\bQ(?=(?:open|play|turn|set|start|stop|close|check)[A-Za-z])", "", text)
         text = re.sub(r"\b(open|play|close)(Steam|Discord|Spotify|Firefox)\b", r"\1 \2", text)
@@ -1032,7 +1034,7 @@ class App:
     ABOUT_ME = re.compile(r"voice.?control|\b(the|this|my) (voice )?assistant\b|\bthe panel\b|\bagent (desk|screen)\b|"
                           r"\b(make|have) (sure )?(all )?(the )?agents\b|\bagents (always|never|should)\b|"
                           r"\btabs?\b.{0,40}\bagents?\b|\bagents?\b.{0,40}\b(tabs?|windows?)\b", re.I)
-    CHANGE_ME = ("\n\nThis is a change to voice-control, the voice assistant in ~/Projects/voice-control (read its "
+    CHANGE_ME = ("\n\nThis is a change to voice-control, the voice assistant in " + config.ROOT + " (read its "
                  "README first). Make the change, test it, and ask before restarting voice-control.")
 
     INSTANT = ("volume", "mute", "media", "brightness", "timer", "time", "date")
@@ -1153,7 +1155,7 @@ class App:
                "brightness_query", "now_playing", "timer_list", "agent_status", "claude_recap", "claude_usage",
                "memories", "notes_read", "screen_look", "playlist_list", "playlist_describe", "help", "briefing",
                "agent_watch", "repeat"}
-    # done by the local model, these must be what the user wanted: confirm first
+    # done by the local model, these must be what the user meant: confirm first
     LOCAL_CONFIRM = {"agent_stop": "stop {what}", "close_app": "close {what}", "power": "{what} the PC",
                      "blank_screens": "blank your screens", "lock": "lock the screen"}
 
@@ -1216,8 +1218,8 @@ class App:
             if st["tool"] in ("agent", "ask", "screen_look", "clarify", "open") and not own_task and \
                     self.agent_followup(text if alone else (st.get("words") or text), plan if alone else None):
                 st["tool"], st["args"] = "agent_tell", {}
-            # a change to the assistant itself never goes to an agent busy with something else (12-18: "make
-            # agents close their windows" went to an unrelated backups agent and was lost)
+            # a change to the assistant itself never goes to an agent busy with something else (e.g. "make
+            # agents close their windows" must not go to an unrelated backups agent and get lost)
             if st["tool"] == "agent_tell" and self.ABOUT_ME.search(text + " " + plan.get("think", "")):
                 to = self.pick_agent((st.get("args") or {}).get("which", ""), text)
                 if not to or "voice-control" not in (to.task + " " + to.title).lower():
@@ -1654,7 +1656,7 @@ class App:
                 asyncio.ensure_future(self.run_tool(name, msg.get("args") or {}, f"(panel) {name}", "panel"))
             return {"ok": name in TOOLS}
         if op == "dictation_settings":
-            tools.launch([os.path.expanduser("~/.local/bin/hotscribe"), "settings"])
+            tools.launch([shutil.which("hotscribe") or os.path.expanduser("~/.local/bin/hotscribe"), "settings"])
             return {"ok": True}
         if op == "hush":
             self.hush()
@@ -1881,7 +1883,7 @@ def t_open(app, name="", **_):
     if not pick:      # not an exact name: think about which one is meant
         listing = "APPS:\n" + "\n".join(sorted(apps)) + "\n\nGAMES:\n" + "\n".join(sorted(games))
         try:
-            d = llm.quick(app.cfg, f"{listing}\n\nThe user asked to open: \"{name}\". Which ONE installed app or game above "
+            d = llm.quick(app.cfg, f"{listing}\n\nThe user wants to open: \"{name}\". Which ONE installed app or game above "
                           "do they mean? It may be described by what it does (\"calculator\" = KCalc, \"browser\" = "
                           "Firefox) or be slightly misheard. Copy the name exactly from the list. If nothing above is "
                           "what they mean, say none. Reply as JSON: "
@@ -1965,12 +1967,12 @@ def t_ask(app, question="", web=False, level="", model="", effort="", said_effor
 QUEUED = os.path.join(config.STATE_DIR, "queued-jobs.json")
 
 
-@tool("agent", "Start a Claude agent to do a task on the computer or homelab.", task="what to do",
+@tool("agent", "Start a Claude agent to do a task on the computer (or their servers, if any).", task="what to do",
       screen="true if it should look at the screen")
 def t_agent(app, task="", screen=False, model="", title="", named=False, effort="", said_effort=False, **_):
     if not task:
         return fail("What should the agent do?")
-    # which Claude: the one they named > a fixed Settings choice > the brain's pick for this job > sonnet (12-19)
+    # which Claude: the one they named > a fixed Settings choice > the brain's pick for this job > sonnet
     said = llm.spoken_model(task) or (model if named and model in llm.MODELS else "")
     model = llm.agent_model(app.cfg, picked=model, said=said)
     s_eff = llm.spoken_effort(task) or (effort if said_effort else "")
@@ -2176,14 +2178,14 @@ def t_briefing(app, **_):
 HELP = """Just hold the talk key and say what you want in your own words. Tap it first, then hold, to dictate text instead.
 Sound: "turn chat up a little", "music to 40" (headphones unless you name the speaker), "mute my mic",
   "I can't hear my friends", "reset my audio", "turn on noise suppression", "play the <name> sound"
-Music: "play some jams", "something chill", "play <song> by <artist>", "anything", "not that one", "skip",
+Music: "play something upbeat", "something chill", "play <song> by <artist>", "anything", "not that one", "skip",
   "go back a song", "what's playing", "shuffle on", "like this song", "skip ahead 30 seconds"
 Discord: "mute me on Discord", "deafen", "leave the call"
 Screens: "dim the left monitor to 30", "night mode on", "blank my screens", "take a screenshot", "lock"
 Looking and clicking: "what's on my left monitor", "read me that error", "click the join voice button",
   "scroll down", "press enter", "type hello", "move Steam to the main monitor", "close this window"
 Time: "set a timer for 20 minutes", "alarm for 7 am", "remind me at 5 to …", "how long is left"
-Questions: anything; it uses Claude and the web, and follows up ("and tomorrow?"). "Is my homelab okay?"
+Questions: anything; it uses Claude and the web, and follows up ("and tomorrow?"), "is my website up?"
 Jobs: "update my website", "find that video from November", "fix the error on my screen" start a Claude agent;
   "how's the agent doing", "stop the agent", "what was I working on today", "continue the … session"
 Memory: "remember that …", "what do you remember about me", "forget the thing about …"

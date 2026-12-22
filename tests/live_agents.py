@@ -1,6 +1,10 @@
 #!/usr/bin/python3
 """Live agent test: a small real task, a status check, the screen-permission question, and a stop.
-Uses a little Claude usage (Sonnet). Usage: tests/live_agents.py"""
+Uses a little Claude usage (Sonnet). Usage: tests/live_agents.py
+
+Runs against a real running daemon on your own desktop; some checks assume optional pieces (Audio Mixer
+channels, a soundboard, Spotifast playlists, a touchscreen, Steam games) and fail without them.
+"""
 import os
 import sys
 import time

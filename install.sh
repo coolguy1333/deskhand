@@ -80,6 +80,7 @@ DEPS=(
   "qdbus6|talking to KWin (Qt 6 tools)|1"
   "kscreen-doctor|screen list and brightness (KDE)|1"
   "paplay|playing the spoken answers (PulseAudio/PipeWire utils)|1"
+  "pactl|volume and mute without Audio Mixer (same package as paplay)|1"
   "ydotool|typing dictated text (hotscribe's typing tool)|1"
   "Xwayland|the agents' own hidden desks|0"
   "firefox|the browser on the agents' desks|0"

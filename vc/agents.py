@@ -21,7 +21,7 @@ HARD RULES{own_rules}
 files or any data you did not create in this task, shutting down / restarting / suspending this PC or any server, \
 VM or container that others use, wiping or reformatting, force-pushing or rewriting git history, dropping \
 databases, spending money, sending messages or email to people, and starting a physical machine (for \
-example sending a job to the 3D printer: get everything ready, then ask). Restarting a service as a normal part of \
+example sending a job to a 3D printer: get everything ready, then ask). Restarting a service as a normal part of \
 updating it is fine.
 - To ask, end your reply with exactly these two lines and nothing after them:
 NEEDS_PERMISSION: <what you want to do, under 12 words, starting with a verb, no file paths>
@@ -62,8 +62,8 @@ your own job. voice-control starts a separate agent for it and tells them.
 - TALKING TO ANOTHER CLAUDE: Claude Code sessions on this PC (their terminals, other voice agents) are reachable directly: load ListAgents and SendMessage with ToolSearch, list the sessions, and message the one they mean by its exact name. Never type into a terminal window for that. Chats and tasks inside the Claude desktop app or claude.ai are NOT reachable that way: open the same chat on YOUR desk with `{desk} bring https://claude.ai/…` (or `{desk} bring https://claude.ai/recents` to find it; signed in like theirs), type there, press send, then take one look to confirm the message really went (it is in the conversation, not still in the box). Only if they asked you to use their screen, type into their Claude app window instead. Say in your report that it was sent.
 - Prefer a connector (MCP tools) or a command over clicking through an app. Use the screen when no direct way works.
 - STARTING APPS (Steam, OBS, games, anything with a window or that should keep running after you finish): always `{launch} <command>`, never `cmd &` or nohup. Anything else is killed when you finish or when voice-control restarts.
-- Files the user asked you to get go in ~/Downloads unless they say otherwise.
-- HOW-TOS: {howto} holds short notes from earlier jobs (how their printers, sites and apps actually work). List \
+- Files the user wants you to get go in ~/Downloads unless they say otherwise.
+- HOW-TOS: {howto} holds short notes from earlier jobs (how their machines, sites and apps actually work). List \
 it first and read any note that fits before you start: it saves a lot of time. When you finish a multi-step job \
 of a kind with no note yet, or you found a better way, write or update a short note there (steps that worked, \
 names, pitfalls; no secrets).
@@ -79,7 +79,7 @@ SPOKEN: <one to three short plain sentences for text-to-speech: what you did, wh
 that failed or that the user still needs to do. Include the facts that matter (versions, counts, names); leave out \
 filler, file paths and markdown.>"""
 
-ACT_YES = (" THE USER ASKED YOU TO USE THEIR SCREEN for this job: you may click and type on it with vc-screen even "
+ACT_YES = (" THE USER HAS ASKED YOU TO USE THEIR SCREEN for this job: you may click and type on it with vc-screen even "
            "while they are at the computer (it moves their pointer and focus; they accepted that). Be quick and hand it "
            "back: no more clicking there than the job needs.")
 ACT_NO = (" CLICKING AND TYPING ON THE USER'S SCREENS IS OFF for this job (they did not ask for their screen), because their "
@@ -91,8 +91,8 @@ ACT_NO = (" CLICKING AND TYPING ON THE USER'S SCREENS IS OFF for this job (they 
           "keyboard) to <what>.")
 SCREEN_NO = ("you do NOT have permission to look at the screen. If the task really needs it, ask with "
              "NEEDS_PERMISSION: Look at your screen (and the REASON line).")
-# The user asked in so many words for their OWN screen to be used ("use my screen", "on my monitor", "with my mouse"):
-# only then may an agent click and type there (12-18). Otherwise agents act only on their own desk.
+# The user has asked in so many words for their OWN screen to be used ("use my screen", "on my monitor", "with my mouse"):
+# only then may an agent click and type there. Otherwise agents act only on their own desk.
 _HS = re.compile(r"\b(?:use|using|take over|control|click(?:ing)? (?:on|in)|type (?:on|into)|work (?:on|in)|do (?:it )?on)\s+"
                  r"(?:my|his|the)\s+(?:own\s+)?(?:screens?|monitors?|desktop|mouse|keyboard)\b|"
                  r"\bon my (?:screens?|monitors?)\b|\bwith my (?:mouse|keyboard)\b|\bin front of me\b", re.I)
@@ -101,15 +101,15 @@ _NEG = re.compile(r"\b(?:can'?t|cannot|can not|don'?t|do not|doesn'?t|never|stop
 
 
 class _HisScreen:
-    """12-19: only an explicit request ("use my screen") counts; complaints about screen takeovers never do."""
+    """Only an explicit request ("use my screen") counts; complaints about screen takeovers never do."""
     def search(self, text):
         text = text or ""
         return _HS.search(text) if not _NEG.search(text) else None
 
 
 HIS_SCREEN = _HisScreen()
-# 12-20: the user takes their screen back ("go to your own desk", "I'm using my main monitor", "stay off my screen").
-# Before this a grant, once given, could not be withdrawn while the agent lived.
+# The user takes their screen back ("go to your own desk", "I'm using my main monitor", "stay off my screen"):
+# a grant, once given, can be withdrawn while the agent lives.
 OFF_HIS_SCREEN = re.compile(r"\b(?:(?:go|stay|work|stick|back) (?:to|on|in) (?:your|ur) (?:own )?desk|"
                             r"(?:get|stay|keep) off my (?:screens?|monitors?|mouse|keyboard)|"
                             r"(?:don'?t|do not|stop|quit) (?:use|using|touch|touching|click\w*) (?:on |in )?my "
@@ -234,7 +234,7 @@ class Agent:
         self.task = task
         self.title = title or short_title(task)
         self.model = model
-        self.effort = effort or llm.effort_for(config.load(), model)     # how hard it thinks (12-19)
+        self.effort = effort or llm.effort_for(config.load(), model)     # how hard it thinks
         self.screen = screen
         self.his_screen = bool(HIS_SCREEN.search(task or ""))     # may click and type on THE USER'S screens
         self.cwd = cwd if cwd and os.path.isdir(cwd) else config.HOME
@@ -308,7 +308,7 @@ class Agent:
         a.m, a.id, a.task, a.title, a.model = manager, d["id"], d["task"], d["title"], d["model"]
         a.effort = d.get("effort") or llm.effort_for(config.load(), a.model)
         a.screen, a.session, a.fresh = bool(d.get("screen")), d["session"], False
-        a.his_screen = bool(HIS_SCREEN.search(a.task or ""))   # 12-19: never trust an old grant; re-earn it
+        a.his_screen = bool(HIS_SCREEN.search(a.task or ""))   # never trust an old grant; re-earn it
         a.cwd = d.get("cwd") if d.get("cwd") and os.path.isdir(d["cwd"]) else config.HOME
         base = os.path.join(config.STATE_DIR, "agents")
         found = [x for x in (os.listdir(base) if os.path.isdir(base) else []) if x.endswith("-" + a.id)]
@@ -392,7 +392,7 @@ class Agent:
         self.desk = self.m.desk_for(self)
         env["VC_DESK"] = str(self.desk)           # its own desk: agents never fight over one
         self.write_desk()
-        if not self.title.startswith("Check-in:"):  # (12-19) show all of its work on that desk: commands, SSH, VMs
+        if not self.title.startswith("Check-in:"):  # show all of its work on that desk: commands, SSH, VMs
             self.show_on_desk()
         hook = os.path.join(config.ROOT, "bin", "vc-agent-inbox")
         settings = os.path.join(self.work, "settings.json")
@@ -506,8 +506,8 @@ class Agent:
                     final = ev.get("result") or ""
                     if not quiet:
                         self._redirect(final)
-                    # One run can hold several results: a background task wakes the session after a result (12-20:
-                    # the limit result at 9:04 PM, then a successful one at 10:27 PM after the reset). Only the
+                    # One run can hold several results: a background task wakes the session after a result (e.g.
+                    # a usage-limit result, then a successful one after the reset). Only the
                     # LAST result counts, so a later success clears an earlier error.
                     err = str(final or ev.get("subtype") or "error") if ev.get("is_error") else ""
         if self.proc is not None:
@@ -607,7 +607,7 @@ class Agent:
         elif HIS_SCREEN.search(words) and not self.his_screen:   # "do it on my screen": allowed from now on
             self.screen = self.his_screen = True
             open(os.path.join(self.work, "user-screen-ok"), "w").close()
-            words += "  [The user asked for their own screen: you may now click and type on their screens with vc-screen.]"
+            words += "  [The user has asked for their own screen: you may now click and type on their screens with vc-screen.]"
         if now and self.status == "running" and self.pid and self._alive():
             return self._interrupt(words)
         return self._tell_later(words)
@@ -630,7 +630,7 @@ class Agent:
         agent_log(self, "=== INTERRUPTED by the user: carrying on with their message now")
         # Only ever signal THIS run. As soon as it exits, _finish() starts the carry-on run, and self.pid /
         # self.proc then belong to that new run: checking self._alive() here used to SIGTERM the new run
-        # a second later, so every interrupt ended as "That task failed" (12-19).
+        # a second later, so every interrupt ended as "That task failed".
         old_pid, old_proc = self.pid, self.proc
         try:
             os.killpg(old_pid, signal.SIGINT)
@@ -737,8 +737,8 @@ class Agent:
         if not yes:
             msg = f"The user said NO to: {what}. Do not do it. Find another way, or stop and report."
         elif hand_off:
-            # 12-20: "Get Import IPA pressed from you" + yes used to come back as "Go ahead. You now have screen
-            # permission", so the agent tried to click it itself and the guard refused, five times over
+            # A yes to "please press X for me" means the user does that step: it is not screen permission, or the
+            # agent would try to click it itself and the guard would refuse it
             msg = (f"You asked the user: {what}. They said YES: that means they have done it, or are doing it, THEMSELVES. It is "
                    "not permission for you to do that part. Check whether it is done, then carry on.")
         else:
@@ -779,7 +779,7 @@ class Agent:
 
 
 SAVED = os.path.join(config.STATE_DIR, "agents.json")
-# 12-19 (the user's call): agents Claude's usage limit paused for over a day don't restart by themselves; they are kept here,
+# Agents Claude's usage limit paused for over a day don't restart by themselves; they are kept here,
 # with no expiry, so the user can have one pick its job back up whenever they want ("carry on with the X job")
 SHELVED = os.path.join(config.STATE_DIR, "shelved-agents.json")
 

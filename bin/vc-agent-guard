@@ -1,11 +1,11 @@
 #!/usr/bin/python3
-"""PreToolUse hook for voice-control agents (12-19): without user-screen-ok in the agent folder, block Bash commands
+"""PreToolUse hook for voice-control agents: without user-screen-ok in the agent folder, block Bash commands
 that would drive the user's real mouse/keyboard directly (ydotool, xdotool, wtype, dotool, uinput, kdotool, qdbus key
 injection, or vc-screen click/type/key/drag/scroll/move/do). Looking (vc-screen shot/windows/screens/pos) is fine.
 
-12-20 rewrite: it used to grep the whole command text, so it blocked things that only MENTION those tools: `which
-xdotool`, a how-to note written with a heredoc that said "vc-screen click", `vc-screen windows | grep …; which
-kdotool`. Now only a tool that is actually RUN counts: the first word of each simple command (after env settings and
+It does not grep the whole command text, which would block things that only MENTION those tools (`which
+xdotool`, a how-to note written with a heredoc that says "vc-screen click", `vc-screen windows | grep …; which
+kdotool`). Only a tool that is actually RUN counts: the first word of each simple command (after env settings and
 wrappers like sudo/timeout/env), with $VAR / ${VAR} resolved from assignments earlier in the same command. Heredoc
 bodies written to cat/tee are data and are skipped. X tools aimed at an agent desk (DISPLAY=:77..:88) are fine."""
 import json

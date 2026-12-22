@@ -2,6 +2,8 @@
 # End-to-end test through the real hotscribe service with recorded speech instead of the mic.
 #   tests/e2e.sh <wav> [tap]     "tap" = quick tap first, then the clip (the no-wake-word way)
 # Nothing is really typed: the shim writes would-be keystrokes to $OUT. Don't press G4 while this runs.
+# Runs against a real running daemon on your own desktop; some checks assume optional pieces (Audio Mixer
+# channels, a soundboard, Spotifast playlists, a touchscreen, Steam games) and fail without them.
 set -u
 WAV=$1; TAP=${2:-}
 OUT=${OUT:-/tmp/vc-e2e-typed.txt}; : > "$OUT"

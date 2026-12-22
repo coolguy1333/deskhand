@@ -23,7 +23,7 @@ CASES = {
     "pause the music": ("media", {"action": "pause"}),
     "play Get Lucky by Daft Punk": ("music_play", {"request": "get lucky by daft punk"}),
     "play the hamilton soundtrack": ("music_play", {}),
-    "play my Jams playlist": ("music_play", {"request": "my jams playlist"}),
+    "play my Workout playlist": ("music_play", {"request": "my workout playlist"}),
     "mute myself on discord": ("discord", {"action": "mute"}),
     "deafen myself": ("discord", {"action": "deafen"}),
     "dim my left monitor to 30": ("brightness", {"which": "left", "direction": "set", "amount": 30}),

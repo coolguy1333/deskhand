@@ -1,5 +1,4 @@
-"""Sleep when an upload is done (12-20, the user asked: "I usually upload stuff and go to bed, then I want my computer to
-go to sleep").
+"""Sleep when an upload is done: start an upload, go to bed, and the computer goes to sleep once it has finished.
 
 "Put the PC to sleep when my upload is done" = tool `sleep_after` -> one timer of kind "sleepwatch" (timers.json, so
 it survives a daemon restart). Their request IS the go-ahead for the suspend: nothing asks again in the night.
@@ -222,14 +221,14 @@ def _check(app, t, why, r1=None, r4=None):
     what = t["what"]
     busy = t.get("busy") or []
     prompt = (
-        f"This is one check for a 'sleep when it's done' watch the user asked for: when {what} on this PC finishes, the "
+        f"This is one check for a 'sleep when it's done' watch the user set up: when {what} on this PC finishes, the "
         "PC goes to sleep. Your ONLY job is to LOOK and decide whether it is still going, finished, or failed. "
         "Strictly read-only: `vc-screen shot all` (and `vc-screen windows`) to see their screens; read-only commands "
         "such as pgrep/ps are fine. NEVER click, type, scroll, raise, open or close anything, never use the agent "
         "desk, and never suspend the PC yourself (the assistant does that from your verdict). Be quick: a minute "
         "or two. Where uploads show: Google Drive's upload box (bottom right of the Drive page in Firefox, e.g. "
         "'3 uploads complete' or 'Uploading 5 items'), other sites' progress bars, a browser's downloads panel, "
-        "rclone/rsync/scp output in a terminal, Steam, OBS, etc. The window may be on any of the three screens.\n"
+        "rclone/rsync/scp output in a terminal, Steam, OBS, etc. The window may be on any of the screens.\n"
         f"Network traffic of this PC (sent + received): last minute {mbps(r1)}, last 4 minutes {mbps(r4)}"
         + (f"; it was about {mbps(statistics.median(busy))} while busy" if busy else "") + ".\n"
         + ("This is the FIRST look: find the upload and say what it is (where, how many files, how far along, time "
@@ -369,7 +368,7 @@ def _last_turn_ended(path):
 
 
 def claude_busy(app):
-    """Claude Code sessions on this PC that are really working right now (12-20, the user asked: stay awake for active
+    """Claude Code sessions on this PC that are really working right now (stay awake for active
     sessions, not for ones that are hung). Working = running a command that has not gone silent for 30 min, or in
     the middle of a turn with its transcript written in the last 3 min. Idle tabs, ones waiting on a question or
     a permission prompt, and stuck ones don't count. Our own screen checks are left out."""

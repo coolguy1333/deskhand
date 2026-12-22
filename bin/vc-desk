@@ -46,16 +46,16 @@ import subprocess
 import sys
 import time
 
-# Several desks (12-18: agents fought over one). voice-control gives each working agent its own: VC_DESK=1..N
-# (N = setting agent_desks, default 8; 12-21 raised from 4). Desk 1 keeps the original names and the main browser
+# Several desks, so agents never fight over one. voice-control gives each working agent its own: VC_DESK=1..N
+# (N = setting agent_desks). Desk 1 keeps the original names and the main browser
 # profile; the others get a copy of it (so they are signed in
 # wherever desk 1 is), and sign-ins made there are merged back into the main profile when they close.
 DESKS = 12                       # hard cap (= vc.config.MAX_DESKS): displays :77-:88
 
 
 def _pick_desk():
-    """VC_DESK, except for a voice agent: it always gets the desk voice-control gave it (<work>/desk). 12-20: an
-    agent copied `VC_DESK=2` from a how-to note, took another agent's desk and left its own empty."""
+    """VC_DESK, except for a voice agent: it always gets the desk voice-control gave it (<work>/desk), so an
+    agent that copies `VC_DESK=2` from a how-to note can't take another agent's desk and leave its own empty."""
     asked = os.environ.get("VC_DESK") or "1"
     work = os.environ.get("VC_AGENT_WORK")
     if work:
@@ -84,7 +84,7 @@ DESK = _pick_desk()
 SFX = "" if DESK == 1 else f"-{DESK}"
 NUM = 76 + DESK
 W, H = 1080, 900                 # the part agents work in, click on and take pictures of
-STRIP = 320                      # 12-19: below it, a live view of what the agent is doing (commands, SSH, VMs, output),
+STRIP = 320                      # below it, a live view of what the agent is doing (commands, SSH, VMs, output),
 FULL_H = H + STRIP               # so the user sees ALL of its work on the desk, not just the browser
 ACT_CLASS = "vc-desk-activity"
 DISPLAY = f":{NUM}"
@@ -247,7 +247,7 @@ class Desk:
         return None
 
     def has_strip(self):
-        """Desks started before 12-19 are only 900 tall: no room for the strip until they restart."""
+        """Desks started by an older version are only 900 tall: no room for the strip until they restart."""
         return self.root.get_geometry().height >= FULL_H
 
     def tidy(self):
@@ -320,7 +320,7 @@ class Desk:
 
     @property
     def mods(self):
-        """12-20: since Xwayland 26.1 an XTest Shift/Ctrl/Alt press no longer counts on the desk; XKB locks do."""
+        """Since Xwayland 26.1 an XTest Shift/Ctrl/Alt press no longer counts on the desk; XKB locks do."""
         if getattr(self, "_mods", None) is None:
             from vc.xkbmods import Mods
             self._mods = Mods(DISPLAY, self.d.get_modifier_mapping())
@@ -564,7 +564,7 @@ def open_url(desk, url, new_tab=False, fresh=True):
         with open(os.path.join(PROFILE, "user.js"), "w") as f:
             for k in ("file-picker", "mime-handler", "open-uri", "location", "settings", "native-messaging"):
                 f.write(f'user_pref("widget.use-xdg-desktop-portal.{k}", 0);\n')
-            # 12-18: old tabs piled up (4 GB). Start clean every time, never restore yesterday's tabs, and let
+            # Old tabs pile up (GBs of memory). Start clean every time, never restore yesterday's tabs, and let
             # Firefox drop background tabs when memory runs low.
             for k, v in (("browser.startup.page", 0), ("browser.sessionstore.resume_from_crash", "false"),
                          ("browser.sessionstore.max_resumed_crashes", 0), ("browser.tabs.unloadOnLowMemory", "true"),
@@ -822,8 +822,7 @@ def show(yes):
     """Show: the desk appears in vc-desk-view, a normal resizable window (title bar, edges, maximize) that scales
     the desk to fit with black bars where the shapes differ, and passes the user's mouse and keyboard through. It opens
     where they last left it, or the first time in the TOP HALF of their left monitor. The desk's own Xwayland window
-    stays minimized either way (12-19: it was 1080x1220 and ran past the middle of their monitor; 12-20: they wanted it
-    resizable and far less laggy)."""
+    stays minimized either way (at 1080x1220 it would run past the middle of a monitor, and it can't be resized)."""
     h = host()
     hide = (f'for (const w of workspace.windowList()) if (w.caption == "{TITLE}") {{ w.keepAbove = false; '
             f'w.skipTaskbar = true; w.skipSwitcher = true; w.minimized = true; out("ok"); }}')
@@ -896,8 +895,8 @@ def main():
             os.unlink(os.path.join(RUN, f"desk-preview{SFX}.png"))
         except OSError:
             pass
-        # one at a time: systemctl refuses the whole list when one unit is not loaded (12-19: a desk whose browser
-        # never started was never stopped)
+        # one at a time: systemctl refuses the whole list when one unit is not loaded (a desk whose browser
+        # never started would never be stopped)
         for u in (VIEW_UNIT, ACT_UNIT, VNC_UNIT, FF_UNIT, UNIT):
             subprocess.run(["systemctl", "--user", "stop", f"{u}.service"], capture_output=True)
         try:

@@ -1,4 +1,4 @@
-"""What is open on THE USER'S screens, read without touching them (12-18): their windows (KWin) and their Firefox tabs (the
+"""What is open on THE USER'S screens, read without touching them: their windows (KWin) and their Firefox tabs (the
 session file Firefox writes every few seconds). Used by `vc-desk bring`, so an agent can copy a page onto its own
 desk and work there in parallel with them instead of taking their mouse and keyboard."""
 import glob

@@ -4,7 +4,7 @@
   "weather": {"name": "", "lat": null, "lon": null, "units": "imperial"},
   "monitors": {
     "left": {"output": "", "names": ["left", "side", "vertical", "portrait", "second"]},
-    "main": {"output": "", "names": ["main", "big", "middle", "center", "primary", "gaming"]}
+    "main": {"output": "", "names": ["main", "big", "middle", "center", "primary"]}
   },
   "touch_output": "",
   "ssh_hosts": {},

@@ -387,7 +387,7 @@ class Session:
     def begin(self, cmd):
         """Hold the user's keyboard and mouse for this burst; keys and typing go to the agent's window."""
         if self.bor is None and os.environ.get("VC_SCREEN_DIR"):
-            # an agent: only when the user asked for their screen for this job (12-18: it took their pointer and focus)
+            # an agent: only when the user has asked for their screen for this job (otherwise it would take their pointer and focus)
             work = os.path.dirname(os.path.abspath(os.environ["VC_SCREEN_DIR"]))
             if not os.path.exists(os.path.join(work, "user-screen-ok")):
                 self.refused = True

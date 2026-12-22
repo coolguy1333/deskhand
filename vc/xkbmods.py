@@ -1,8 +1,8 @@
-"""Modifier keys for the agent desks (12-20).
+"""Modifier keys for the agent desks.
 
-Since Xwayland 26.1 (upgraded 12-18), a modifier key pressed through XTest on a desk (rootful Xwayland) no longer
-changes the keyboard state: Shift+2 arrives as "2", Ctrl+W as "w". That broke the user's typing through the desk viewer
-(capitals and @ in a password were lost) and every `vc-desk key ctrl+…` an agent sends. Setting the modifier state
+Since Xwayland 26.1, a modifier key pressed through XTest on a desk (rootful Xwayland) no longer
+changes the keyboard state: Shift+2 arrives as "2", Ctrl+W as "w". That breaks the user's typing through the desk viewer
+(capitals and @ in a password get lost) and every `vc-desk key ctrl+…` an agent sends. Setting the modifier state
 with XkbLockModifiers still works, so whoever presses or releases a modifier key on a desk also calls press()/release()
 here, and the matching modifier is locked while it is held and unlocked when it is let go.
 """

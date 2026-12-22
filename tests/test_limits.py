@@ -1,7 +1,7 @@
 """Claude usage-limit handling: python3 -m unittest discover -s tests
 
-The messages below are the exact ones Claude Code gave on this PC (copied from ~/.claude/projects session logs and
-the 12-18 voice agent 4013d5, whose run ended with the first one and was marked FAILED before pausing existed).
+The messages below are example messages in Claude Code's format (a run that ends with one of them is paused, not
+marked FAILED).
 Nothing here starts Claude or touches the real state: every file goes to a temporary folder.
 """
 import datetime
@@ -17,10 +17,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vc import agents, config, daemon, llm  # noqa: E402
 
 REAL = [
-    "You've hit your 5-hour limit · resets 12am (America/New_York)",
-    "You've hit your 5-hour limit · resets 1:10am (America/New_York) · out of usage credits",
-    "You've hit your 5-hour limit · resets 6:10am (America/New_York) · out of usage credits",
-    "You've hit your weekly limit · resets Dec 4, 3am (America/New_York) · out of usage credits",
+    "You've hit your 5-hour limit · resets 12am (UTC)",
+    "You've hit your 5-hour limit · resets 1:10am (UTC) · out of usage credits",
+    "You've hit your 5-hour limit · resets 6:10am (UTC) · out of usage credits",
+    "You've hit your weekly limit · resets Dec 4, 3am (UTC) · out of usage credits",
 ]
 OLDER = ["Claude AI usage limit reached|1766210400", "You're out of extra usage · resets 3:40pm"]
 
@@ -114,15 +114,15 @@ class ResetTime(unittest.TestCase):
         self.assertIsNone(llm._reset_time("Credit balance is too low"))
 
     def test_old_message_read_after_its_reset(self):
-        # 12-20: "resets 10pm" read at 10:27 PM is stale, not tomorrow 10 PM
-        msg = "You've hit your 5-hour limit · resets 10pm (America/New_York)"
+        # "resets 10pm" read at 10:27 PM is stale, not tomorrow 10 PM
+        msg = "You've hit your 5-hour limit · resets 10pm (UTC)"
         self.assertEqual(self.at((2026, 12, 20, 22, 27), msg), ts(2026, 12, 20, 22, 0))
 
 
 class StaleNote(Isolated):
-    """Isolated: note_cloud writes cloud.json and the log (12-20: run unisolated it wrote the REAL ones)."""
+    """Isolated: note_cloud writes cloud.json and the log (run unisolated it would write the REAL ones)."""
     def test_stale_message_only_waits_a_little(self):
-        msg = "You've hit your 5-hour limit · resets 10pm (America/New_York)"
+        msg = "You've hit your 5-hour limit · resets 10pm (UTC)"
         with mock.patch.object(llm, "datetime", fake_now(2026, 12, 20, 22, 27)), \
                 mock.patch.object(llm.time, "time", return_value=ts(2026, 12, 20, 22, 27, 0)):
             self.assertTrue(llm.note_cloud(msg))
