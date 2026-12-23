@@ -276,6 +276,13 @@ STATUS_WORD = {"running": "working", "starting": "starting", "waiting": "needs y
                "failed": "failed", "stopped": "stopped"}
 
 
+def status_word(a):
+    """'done', 'working', … or 'back at 3:15' for a finished agent that comes back by itself."""
+    if a.get("back_at") and a["back_at"] > time.time() and a["status"] not in LIVE:
+        return "back at " + time.strftime("%-I:%M", time.localtime(a["back_at"]))
+    return STATUS_WORD.get(a["status"], a["status"])
+
+
 def where_text(a, now_only=True):
     w = (a.get("here") if now_only else None) or (a.get("where") or [])[-3:]
     return " + ".join(dict.fromkeys(w)) if w else ""          # 'a + b', never 'a + b + b'
@@ -907,7 +914,7 @@ class Panel(QWidget):
     @staticmethod
     def card_info(a):
         info = [(a.get("model", "").title() + (f" {a['effort']}" if a.get("effort") else "")),
-                STATUS_WORD.get(a["status"], a["status"])]
+                status_word(a)]
         here = where_text(a)
         if here:
             info.append("on " + here)
@@ -1146,7 +1153,7 @@ class Panel(QWidget):
                 top = QHBoxLayout()
                 top.addWidget(label(f"<span style='color:{color}'>●</span> <b>{esc(trunc(a['title'], 46))}</b>",
                                     rich=True), 1)
-                top.addWidget(label(f"{STATUS_WORD.get(a['status'], a['status'])} · {dur(a)}", "dim", wrap=False),
+                top.addWidget(label(f"{status_word(a)} · {dur(a)}", "dim", wrap=False),
                               0, Qt.AlignTop)
                 l.addLayout(top)
                 l.addWidget(label(trunc(a.get("spoken") or a.get("report") or "", 140), "dim"))
@@ -1155,7 +1162,7 @@ class Panel(QWidget):
         c, l = card()
         color = AGENT_COLOR.get(a["status"], DIM)
         l.addWidget(label(f"<span style='color:{color}'>●</span> <b>{esc(a['title'])}</b>", rich=True))
-        l.addWidget(label(f"{a.get('model', '').title()}{(' ' + a['effort']) if a.get('effort') else ''} · {STATUS_WORD.get(a['status'], a['status'])} · {dur(a)} · "
+        l.addWidget(label(f"{a.get('model', '').title()}{(' ' + a['effort']) if a.get('effort') else ''} · {status_word(a)} · {dur(a)} · "
                           f"started {clock(a['started'])}", "dim"))
         if a.get("where"):
             l.addWidget(label("Worked on: " + ", ".join(a["where"]), "dim"))

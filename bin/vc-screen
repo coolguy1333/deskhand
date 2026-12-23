@@ -17,6 +17,11 @@
   vc-screen do click main 300 200 , key ctrl+l , type "example.com" , key enter
                                           several actions in one go, separated by " , " (fastest)
   vc-screen windows                       open windows: title, app, screen and position
+  vc-screen draw <screen> <circle|box|arrow|underline|label> X Y [W H] [--text "words"] [--ttl 8]
+                                          SHOW them something without touching anything: draw on top of their
+                                          screen (X Y = middle of the thing, W H = its size, in picture pixels).
+                                          Several marks: separate them with " , " (same screen). Fades by itself.
+  vc-screen draw --clear                  take the marks away now
 
 FAST USE: every action (click, drag, scroll, type, key, do) waits by itself until the screen has stopped changing
 and then saves and prints a fresh picture of the screen it acted on. So do NOT add `sleep` or a separate `shot`
@@ -432,6 +437,7 @@ def settled(scr, names, limit=2.0, quiet=0.25, before=None, first=0.6, live=None
     `before` ({name: small picture from before the action}): until something has changed at all, keep looking for
     up to `first` seconds (a page or dialog often starts drawing a moment later). Gives up after `limit` seconds.
     -> {name: QImage}"""
+    quiet = min(quiet, float(os.environ.get("VC_SETTLE_QUIET") or quiet))     # vc-drive: 0.1 s is enough
     t0 = last_change = time.time()
     prev, moved = None, not before
     while True:
@@ -469,8 +475,9 @@ def save(scr, imgs, names, box=None, note=""):
         else:
             if (part.width(), part.height()) != (s["pw"], s["ph"]):
                 part = part.scaled(s["pw"], s["ph"], Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            path = os.path.join(OUT, f"{n}.png")
-            part.save(path, "PNG", 80)
+            jpg = os.environ.get("VC_SHOT_FORMAT") == "jpg"    # vc-drive: jpg (~5x faster to save and send)
+            path = os.path.join(OUT, f"{n}.{'jpg' if jpg else 'png'}")
+            part.save(path, "JPEG", 85) if jpg else part.save(path, "PNG", 80)
             print(f"{path}  screen '{n}' {s['pw']}x{s['ph']}{note}")
 
 
@@ -505,6 +512,8 @@ class Session:
 
     def begin(self, cmd):
         """Hold the user's keyboard and mouse for this burst; keys and typing go to the agent's window."""
+        if borrow.esc_esc_since(time.time() - 1.5):        # the user just pressed Escape twice: stop acting
+            die("STOPPED: the user pressed Escape twice. NOTHING was done; do not act on their screen again unless they ask.")
         if self.bor is None and os.environ.get("VC_SCREEN_DIR"):
             # an agent: only when the user has asked for their screen for this job (otherwise it would take their pointer and focus)
             work = os.path.dirname(os.path.abspath(os.environ["VC_SCREEN_DIR"]))
@@ -516,6 +525,11 @@ class Session:
                     "`vc-desk return` gives the result back when you are done; for an app, `vc-desk run <app>`. "
                     "If it truly can only be done on their screen, ask: NEEDS_PERMISSION: Use your screen (mouse and "
                     "keyboard) to <what>. Looking (vc-screen shot) is fine any time.")
+        try:                                 # when it last acted on their screen (Escape twice stops such agents)
+            with open(os.path.join(os.path.dirname(TARGET), "acted-on-user-screen"), "w"):
+                pass
+        except OSError:
+            pass
         if self.bor is None:
             self.bor = borrow.Borrow(target=load_target() if cmd in ("key", "type") else None)
             self.bor.__enter__()
@@ -571,7 +585,14 @@ class Session:
             self.remember()
             if not first:
                 time.sleep(0.05)
+            if cmd in ("click", "drag"):
+                # a game can miss one jump of the pointer, above all one from another
+                # screen, and then clicks where it last saw it. Arrive with a small second move first.
+                p.move(gx + 6, gy + 6)
+                time.sleep(0.04)
             p.move(gx, gy)
+            if cmd in ("click", "drag"):
+                time.sleep(0.06)
             self.parked = cmd == "move"
             self.acted_at = (gx, gy)
             if cmd == "click":
@@ -633,7 +654,7 @@ class Session:
         if getattr(self, "refused", False):
             return                              # nothing was done: no "ok", no picture
         if self.p is not None:
-            if self.home and not self.parked:
+            if self.home and not self.parked and not os.environ.get("VC_KEEP_POINTER"):   # vc-drive: keep it on the app
                 self.p.move(*self.home)         # hand their pointer back
             self.p.close()
         # the picture of the result is taken while the agent's window still has focus (their window going back on
@@ -695,6 +716,66 @@ class Session:
                 print(f"change on '{n}': {share * 100:.1f}% of the screen{near}")
 
 
+SHAPES = {"circle", "box", "arrow", "underline", "label"}
+
+
+def draw(scr, argv):
+    """Marks on their screen to show them something (vc-cursor draws them; never in pictures, never clicks)."""
+    import socket
+    if "--clear" in argv:
+        msg = {"clear": 1}
+        name = None
+    else:
+        ttl, parts, cur = 8.0, [], []
+        i = 0
+        while i < len(argv):
+            x = argv[i]
+            if x == "--ttl" and i + 1 < len(argv):
+                ttl, i = float(argv[i + 1]), i + 2
+                continue
+            if x == ",":
+                parts.append(cur)
+                cur = []
+            else:
+                cur.append(x)
+            i += 1
+        parts = [p for p in parts + [cur] if p]
+        if not parts or len(parts[0]) < 4:
+            die('draw needs: <screen> <shape> X Y [W H] [--text "words"], e.g. draw main circle 300 200 120 40')
+        name = pick(scr, parts[0][0])
+        s = scr[name]
+        marks = []
+        for k, p in enumerate(parts):
+            if k == 0:
+                p = p[1:]
+            text = ""
+            if "--text" in p:
+                j = p.index("--text")
+                text, p = " ".join(p[j + 1:j + 2]), p[:j] + p[j + 2:]
+            if not p or p[0] not in SHAPES or len(p) < 3:
+                die(f"bad mark {' '.join(p)!r}: shape X Y [W H], shapes: {', '.join(sorted(SHAPES))}")
+            gx, gy = to_global(scr, name, p[1], p[2])
+            w = float(p[3]) / s["f"] if len(p) > 3 else 0
+            h = float(p[4]) / s["f"] if len(p) > 4 else 0
+            marks.append({"shape": p[0], "x": gx - s["x"], "y": gy - s["y"], "w": w, "h": h, "text": text[:80]})
+        msg = {"output": s["output"], "draw": marks, "ttl": ttl}
+    if blanked():
+        print("their screens are blanked: nothing drawn")
+        return
+    if name:                                            # the pointer next to the first mark (starts vc-cursor)
+        m0 = msg["draw"][0]
+        ghost(scr, s["x"] + m0["x"] + max(m0["w"] / 2, 20) + 20, s["y"] + m0["y"], label="Showing")
+    path = os.path.join(RUN, "cursor.sock")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        sock.sendto(json.dumps(msg).encode(), path)
+    except OSError as e:
+        die(f"could not draw: {e}")
+    finally:
+        sock.close()
+    print("cleared" if not name else f"drew {len(msg['draw'])} mark(s) on {name} for {msg['ttl']:g} s")
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0] in ("-h", "--help", "help"):
@@ -751,6 +832,8 @@ def main():
             print(f"{n} {round((gx - s['x']) * s['f'])} {round((gy - s['y']) * s['f'])}")
         else:
             print("off-screen")
+    elif cmd == "draw":
+        draw(scr, sys.argv[2:])
     elif cmd == "windows":
         rows = kwin('for (const w of workspace.stackingOrder) { if (w.normalWindow && !w.minimized && w.layer <= 6) '
                     'out(JSON.stringify({t: w.caption, app: w.resourceClass, x: w.frameGeometry.x, y: w.frameGeometry.y, '
@@ -775,5 +858,56 @@ def main():
         die(f"unknown command {cmd}; run vc-screen help")
 
 
+def serve(reset=None):
+    """--serve: stay running for vc-drive, so each action skips Python start-up, imports and connecting
+    (~0.2 s). One JSON line in: {"argv": [...]} -> one JSON line out: {"code": n, "out": "..."}. {"bye": true} (the
+    drive says it is done and no longer needs this), end of input (the drive is gone) or VC_SERVE_IDLE seconds
+    (default 120) with no request: exit. Output of anything it starts goes to /dev/null, never into the replies."""
+    import contextlib
+    import io
+    import json as _json
+    import select
+    proto = os.fdopen(os.dup(1), "w", buffering=1)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 1)
+    os.dup2(devnull, 2)
+    idle = float(os.environ.get("VC_SERVE_IDLE") or 120)
+    while True:
+        r, _, _ = select.select([sys.stdin], [], [], idle)
+        if not r:
+            break
+        line = sys.stdin.readline()
+        if not line:
+            break
+        try:
+            req = _json.loads(line)
+        except ValueError:
+            continue
+        if req.get("bye"):
+            proto.write(_json.dumps({"bye": True}) + "\n")
+            break
+        buf, code = io.StringIO(), 0
+        sys.argv = [sys.argv[0]] + [str(x) for x in req.get("argv", [])]
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                main()
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else (1 if e.code else 0)
+                if e.code and not isinstance(e.code, int):
+                    print(e.code)
+            except Exception as e:  # noqa: BLE001
+                code = 1
+                print(f"error: {type(e).__name__}: {e}")
+        if reset:
+            reset()
+        proto.write(_json.dumps({"code": code, "out": buf.getvalue()}) + "\n")
+
+
+def _reset():
+    """Per-run caches that must not carry over between requests in --serve."""
+    global _blanked, _unblanked
+    _blanked, _unblanked = None, False
+
+
 if __name__ == "__main__":
-    main()
+    serve(_reset) if sys.argv[1:2] == ["--serve"] else main()

@@ -142,7 +142,7 @@ class View(QWidget):
         self.typer = None
         self.touched = 0.0
         self.saved = False
-        self.resize(850, 960)
+        self.resize(1100, 800)       # the desk is 1920x1400 (1080 + activity strip)
         self.grabber = Grabber()
         self.grabber.patch.connect(self.on_patch, Qt.QueuedConnection)
         self.grabber.gone.connect(QApplication.quit, Qt.QueuedConnection)

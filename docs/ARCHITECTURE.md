@@ -91,11 +91,15 @@ keyboard and Firefox, so it never collides with what you are doing.
   copy of it (no caches), and their cookies go back into the main profile when they close (`pending-cookies/`,
   merged when desk 1's browser is not running). The desk Firefox never restores old tabs, and `vc-desk open URL`
   reuses the current tab (`--new-tab` only when needed).
-- A desk is 1080x1220: the top 1080x900 is the agent's workspace (shots and clicks); below it a live activity
+- A desk is 1920x1400: the top 1920x1080 (16:9) is the agent's workspace (shots and clicks); below it a live activity
   strip (`vc-agent-view <id> --desk` in alacritty, unit `vc-desk-activity[-N]`, started by
   `Agent.show_on_desk()`) shows every command, SSH and VM step and its output. Anything graphical an agent starts
   must be visible there: `vc-desk run <app>`, or `vc-desk vnc HOST:PORT [name]` (`bin/vc-desk-vnc`, view-only,
   reconnects) for VMs. `vc-desk windows` lists what is open, `raise <words>` brings one forward.
+- Desks are silent: their programs get a null sink (`bin/vc-desk-mute`) and `vc/desk_audio.py` mutes any stream
+  whose process runs on a desk display. `vc-desk game <name|appid>` restarts a desk without the strip (exactly
+  1920x1080) and starts a Steam game there through `bin/vc-game-wrap` (no vsync wait, 60 fps cap, no overlays;
+  Unity games get their own screen settings back afterwards via `bin/vc-unity-prefs`).
 - Idle rule (`desk_idle_check` in `vc/daemon.py`): a desk closes 2 min after its last agent finished and nothing
   used it; it is kept while its agent really works, up to 1 h while the agent waits for you (often a sign-in on
   the desk), 15 min while the agent is stalled because Claude is out, and always while you are viewing it.
@@ -178,6 +182,53 @@ desk, your screens), worked out from its commands; SSH aliases get display names
 - "Blank my screens" runs `bin/vc-blank` (a black, cursorless window on every monitor; Enter exits) as user unit
   `vc-blank-screen`, inside `systemd-inhibit`. Your own blankers can be listed in `extra_blank_units` so they
   count as "blanked" too. `vc-screen` takes blank windows out of captures, so agents still see under the black.
+
+## Fast hands (`bin/vc-drive`)
+
+Click-through work (forms, settings pages, menus, a browser game) goes to `vc-drive "<goal>"` instead of an agent
+clicking step by step. It keeps one warm `claude -p` session open with stream-json input, sends every picture
+inline (no Read step), and gets back JSON with several actions at once, which run through `vc-screen --serve` /
+`vc-desk --serve` (kept-running helpers, so each action skips start-up). Actions start as soon as the `actions`
+list has streamed in. All of vc-screen's permission rules still apply.
+
+- Hands = Haiku by default (`drive_model`), Sonnet takes over after two misses in a row. A boss (Sonnet or Opus,
+  `--boss`) reviews every few steps in a background thread, sets the next sub-goal, looks things up on the web and
+  must agree before the hands may say done / needs the user / stuck.
+- `watch`: the driver takes pictures without asking the model until a box changes, stops changing, or time is up.
+- `--ledger FILE` counts items won/lost/skipped (levels, files…), warns on repeats and moves on after
+  `--max-tries`. `--game <name>` adds optional per-game rules (`vc/drive_extras.py`; one example profile).
+- On the user's screens it pauses while they touch the mouse or keyboard and drops actions decided meanwhile;
+  Escape twice stops it (and interrupts agents that acted on those screens in the last 90 s).
+- Run by the user or the daemon it uses a free agent desk by default (`--desk auto`); several can run at once.
+  `vc/desks.py` knows who is on which desk (agents, drives, games), so desks are never shared by accident.
+- The voice tools are `screen_do` (where = screen | desk), `screen_show` (only draws circles/arrows/labels on the
+  screen, never clicks) and `screen_stop`.
+
+## Context the planner gets
+
+Besides the recent conversation and memories, `daemon.context_brief()` adds: what was just said ALOUD and by
+whom (so "yeah" answers the agent that just spoke, not the assistant), whether the user was dictating into another
+window a moment ago (a stray fragment is ignored instead of asking "what?"), and the user's own names for things
+(the H1 titles of the agents' how-to notes and recent Claude Code session titles). Tools `ignore` (stay silent)
+and `later` ("at 3:15 restart my agents" runs the request at that time) come with it.
+
+## Jobs that have to wait
+
+An agent whose job has to wait (a print, an upload, a build) ends with `COME_BACK: <when>` + `TO: <what then>`
+and/or `REMIND_USER: <when> | <text>`. The daemon turns them into timers (`agent_back` resumes the SAME session
+with its todo; reminders are spoken). A report that sounds unfinished without those lines gets them inferred by a
+small Claude call. The panel shows "back at 3:15" on such an agent.
+
+## OBS
+
+`vc/obs.py` is a small obs-websocket v5 client (stdlib only; the password comes from OBS's own config). Tools:
+`obs_stream` (start asks yes/no first, every time; stop; status), `obs_record` (through the WebSocket when OBS is
+open) and `obs_discord_stream`: pop the friend's stream out in Discord with `vc-drive`, find the pop-out window
+with a KWin script, capture it in a PipeWire source called "Discord stream" (if the shape doesn't match, the
+window picker is reopened and `vc-drive` picks the pop-out), crop the bars and place it. `bars()` treats an edge
+line as bar only if ~all of it is exactly the corner colour in every one of three full-size frames, then trims
+the blended seam; `place()` uses scale-inner bounds of a fraction of the canvas, aligned to a corner.
+`bin/vc-obs` is the same from a terminal (going live needs `--user-said-yes`).
 
 ## Local fallback when Claude is out
 

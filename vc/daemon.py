@@ -21,6 +21,7 @@ import urllib.request
 from . import agents, brain, config, extras, intent, llm, sessions, tools, usage
 from . import borrow, sleepwatch
 from . import spotify  # noqa: F401  registers its tools
+from . import obs  # noqa: F401  registers its tools (Twitch, Discord stream)
 from .tools import TOOLS, fail, ok, tool
 
 SETTABLE = ("wake_words", "hold_mode", "double_press", "voice_enabled", "voice", "voice_speed", "agent_model",
@@ -50,6 +51,10 @@ class App:
         self.status = "idle"              # idle dictating listening thinking working speaking
         self.press = None
         self.last_tap = 0.0
+        self.said_aloud = []            # (time, text, who): what was just SPOKEN, their short replies may answer it
+        self.last_dictation = (0.0, "")  # (time, window title) of their last dictation press
+        self.press_started_at = 0.0
+        self.heard_at = 0.0
         self.unit_state = "inactive"
         self.last = None                  # (tool, args, time, text)
         self.undo_fn = None
@@ -274,11 +279,13 @@ class App:
             t = (out if len(out) <= 460 else out[:420].rsplit(" ", 1)[0] + ".") + " The rest is in the panel."
         return t
 
-    def say(self, text):
-        """Queue a sentence to be spoken (also remembered for 'say that again')."""
+    def say(self, text, who="you"):
+        """Queue a sentence to be spoken (also remembered for 'say that again'). who = whose words they are
+        ("you" = the assistant, else an agent's title), so their next "yeah" / "no" can go to whoever spoke."""
         text = self.speakable(text or "")
         if not text:
             return
+        self.said_aloud = (self.said_aloud + [(time.time(), text, who)])[-12:]
         self.last_say = text
         self.emit({"event": "say", "text": text})
         if self.cfg["voice_enabled"] and self.speech_q is not None:
@@ -382,6 +389,12 @@ class App:
             if subprocess.run(["systemctl", "--user", "is-active", "--quiet", f"vc-desk-view{sfx}.service"]
                               ).returncode == 0:
                 continue                                       # the user is looking at it
+            try:
+                from . import desks
+                if n in desks.in_use():
+                    continue                                   # a screen task or a game is on it
+            except Exception:  # noqa: BLE001
+                pass
             mine = [a for a in self.agents.agents if (getattr(a, "desk", None) or 1) == n]
             working = [a for a in mine if a.status == "starting" or (a.status == "running" and a._alive())]
             waiting = [a for a in mine if a.status == "waiting"]
@@ -430,6 +443,56 @@ class App:
                     or (p and p.returncode is None) or (self.speech_q and not self.speech_q.empty())
                     or (self.last and time.time() - self.last[2] < 25))
 
+    def watch_esc_esc(self):
+        """(thread) Escape pressed twice = stop whatever is acting on their screens right now (an
+        emergency stop): fast drives on their screens, and agents that clicked or typed on their
+        screens in the last 90 s lose that permission and are told to stop and wait. Esc twice with nothing acting
+        does nothing (the user presses Esc for their own reasons all the time)."""
+        seen = time.time()
+        while True:
+            time.sleep(0.15)
+            if not borrow.esc_esc_since(seen):
+                continue
+            seen = time.time()
+            try:
+                self.on_esc_esc()
+            except Exception as e:  # noqa: BLE001
+                log(f"escape twice failed: {type(e).__name__}: {e}")
+
+    def on_esc_esc(self):
+        stopped = []
+        drives = os.path.join(borrow.RUN, "drive")
+        for name in os.listdir(drives) if os.path.isdir(drives) else []:
+            try:
+                d = json.load(open(os.path.join(drives, name)))
+                if d.get("where") != "desk":
+                    os.kill(int(d["pid"]), signal.SIGTERM)
+                    stopped.append(f"screen task \"{str(d.get('goal'))[:40]}\"")
+            except (OSError, ValueError, KeyError):
+                pass
+        for a in self.agents.running():
+            try:
+                acted = os.path.getmtime(os.path.join(a.work, "acted-on-user-screen"))
+            except OSError:
+                continue
+            if not a.his_screen or time.time() - acted > 90:
+                continue
+            a.revoke_his_screen()
+            msg = ("The user pressed Escape twice: that is their STOP for anything acting on their screen. Stop what you were "
+                   "doing there right now, do NOT click or type on their screens again, and wait for them. Say briefly "
+                   "what state you left things in.")
+            if a.status == "running" and a.pid and a._alive():
+                a._interrupt(msg)
+            else:
+                a._tell_later(msg)
+            stopped.append(f"agent {a.title}")
+        if stopped:
+            self.hush()
+            self.say("Stopped.")
+            log("escape twice: stopped " + ", ".join(stopped))
+        else:
+            log("escape twice: nothing was acting on their screens")
+
     def progress_check(self):
         """Speak an agent's own UPDATE line (the green 🔊 one) as soon as it writes it (Settings → agent_updates on/off).
 
@@ -454,7 +517,7 @@ class App:
                     text = f"{a.title}: {text}"
                 a.spoke(text)
                 log(f"progress update [{a.id}]: {text}")
-                self.say(text)
+                self.say(text, who=a.title)
         except Exception as e:  # noqa: BLE001  an update is never worth crashing over
             log(f"progress update failed: {e}")
         finally:
@@ -559,6 +622,18 @@ class App:
                 if t.get("kind") == sleepwatch.KIND:      # "sleep when my upload is done"
                     sleepwatch.tick(self, t)
                     continue
+                if t.get("kind") == "agent_back":         # an agent planned to come back now
+                    self.timers = [x for x in self.timers if x is not t]
+                    self._agent_back(t)
+                    continue
+                if t.get("kind") == "do":                 # "at 3:15 restart all my agents": run it now
+                    self.timers = [x for x in self.timers if x is not t]
+                    req = str(t.get("request") or t.get("label") or "")
+                    log(f"scheduled request due: {req[:120]}")
+                    if req:
+                        self.loop.call_soon_threadsafe(
+                            lambda r=req: asyncio.ensure_future(self.handle(r, via="scheduled")))
+                    continue
                 self.timers = [x for x in self.timers if x is not t]     # (a tool thread may have replaced the list)
                 late = time.time() - t["due"] > 120
                 msg = (f"Reminder: {t['label']}" if t.get("label") else
@@ -598,6 +673,7 @@ class App:
                 mode = "cmd" if forced else None
             self.expect_until = 0.0
             self.press = {"t0": now, "mode": mode, "chunks": [], "held": "", "forced": forced, "released": None}
+            self.press_started_at = now
             self.hush()
             if forced:
                 self.set_status("listening", "")
@@ -660,9 +736,22 @@ class App:
         # the whole start-to-stop took under 1.5 s)
         quick = (end - p["t0"] < TAP_MAX) if p["released"] else (time.time() - p["t0"] < 1.5)
         log(f"press ended: mode={p['mode']} held={end - p['t0']:.2f}s tap={quick and p['mode'] is None}")
+        if p["mode"] == "dictate" or (p["mode"] is None and p["chunks"]):
+            self.note_dictation()
         if p["mode"] is None and not p["held"] and quick and not p.get("orphan"):
             self.last_tap = time.time()
         self.set_status(self._idle_status())
+
+    def note_dictation(self):
+        """Remember when and into which window the user last dictated (for the brain: a stray fragment right before or
+        after dictating was probably meant for that window, not for the assistant)."""
+        def go():
+            try:
+                w = borrow.active() or {}
+            except Exception:  # noqa: BLE001
+                w = {}
+            self.last_dictation = (time.time(), str(w.get("title") or w.get("cls") or "")[:80])
+        threading.Thread(target=go, daemon=True).start()
 
     def _idle_status(self):
         return "working" if any(a.status in ("starting", "running") for a in self.agents.agents) else "idle"
@@ -706,7 +795,64 @@ class App:
                 "Monitors: left = the side one, main = the big one."
                 + (f" Home: {self.cfg['weather']['name']}." if (self.cfg.get("weather") or {}).get("name") else "")
                 + "\n"
-                + self.agents_brief())
+                + self.agents_brief() + self.context_brief())
+
+    def context_brief(self):
+        """what was just said ALOUD and by whom, whether the user was
+        just dictating somewhere else, and the names the user uses for their things."""
+        out = []
+        now = time.time()
+        said = [(t, x, w) for t, x, w in self.said_aloud if now - t < 600][-5:]
+        if said:
+            rows = []
+            for t, x, w in said:
+                by = "you" if w == "you" else f'agent "{w}" (through you)'
+                rows.append(f'- {int(now - t)} s ago, {by}: "{x[:220]}"')
+            out.append("JUST SAID ALOUD (oldest first; their short replies usually answer or react to the LAST one):\n"
+                       + "\n".join(rows))
+        dt, title = self.last_dictation
+        if dt and now - dt < 180:
+            out.append(f'THE USER WAS DICTATING (typing by voice) {int(now - dt)} s ago into the window "{title or "unknown"}". '
+                       "A plain hold of their key talks to you; tap-then-hold dictates. The user sometimes slips and says the "
+                       "first words of a dictation to you.")
+        names = self.names_brief()
+        if names:
+            out.append(names)
+        return ("\n".join(out) + "\n") if out else ""
+
+    _names = (0.0, "")
+
+    def names_brief(self):
+        """Names the user uses for their things, from the agents' how-to notes and their Claude Code sessions (cached 10 min)."""
+        t, txt = self._names
+        if time.time() - t < 600:
+            return txt
+        items = []
+        hd = os.path.join(config.SHARE_DIR, "howto")
+        try:
+            for fn in sorted(os.listdir(hd)):
+                if fn.endswith(".md"):
+                    with open(os.path.join(hd, fn)) as f:
+                        first = f.readline().strip().lstrip("# ").strip()
+                    if first:
+                        items.append(first[:90])
+        except OSError:
+            pass
+        try:
+            idx = config.read_json(os.path.join(config.STATE_DIR, "sessions-index.json"), {})
+            recent = sorted((e for e in idx.values() if isinstance(e, dict) and e.get("title")
+                             and time.time() - e.get("mtime", 0) < 3 * 86400 and not str(e["title"]).startswith("Voice")),
+                            key=lambda e: -e.get("mtime", 0))[:15]
+            sess = [e["title"][:60] for e in recent]
+        except Exception:  # noqa: BLE001
+            sess = []
+        txt = ""
+        if items:
+            txt += "THINGS THE USER WORKS WITH (agents' how-to notes; the user refers to these by name): " + "; ".join(items) + "\n"
+        if sess:
+            txt += "THEIR RECENT CLAUDE CODE SESSIONS (terminal chats the user dictates into): " + "; ".join(sess) + "\n"
+        self._names = (time.time(), txt)
+        return txt
 
     def agents_brief(self):
         """What the agents are up to, for the brain: so 'carry on' or 'it's in the plan' go to the right one."""
@@ -728,6 +874,9 @@ class App:
             else:
                 ago = int((time.time() - (a.ended or time.time())) // 60)
                 st = f"{a.status} {ago} min ago; it said: {(a.spoken or a.report)[:200]}"
+                if getattr(a, "back_at", 0):
+                    st += (f"; COMES BACK BY ITSELF at {time.strftime('%-I:%M %p', time.localtime(a.back_at))} to: "
+                           f"{a.back_todo[:120]} (cancel = tell it the waiting is not needed)")
             out.append(f"- \"{a.title}\": {st}\n  (job: {a.task[:160]})")
         return "\n".join(out) + "\n" + tail
 
@@ -912,6 +1061,8 @@ class App:
         text = re.sub(r"\bQ(?=(?:open|play|turn|set|start|stop|close|check)[A-Za-z])", "", text)
         text = re.sub(r"\b(open|play|close)(Steam|Discord|Spotify|Firefox)\b", r"\1 \2", text)
         log(f"heard ({via}): {text}")
+        if via == "voice":
+            self.heard_at = time.time()
         self.set_status("thinking", text)
         self.emit({"event": "heard", "text": text})
         try:
@@ -1163,6 +1314,16 @@ class App:
                 plan["steps"] = [{"tool": "clarify", "args": {"question": q}, "words": text}]
         return plan
 
+    async def went_on(self, text):
+        """A short unclear utterance, and the user pressed their key again within ~3 s of saying it: the user was starting to
+        dictate (or re-said it properly). Don't ask "X to what?" out loud then."""
+        if len(text.split()) > 14 or not self.heard_at:
+            return False
+        wait = self.heard_at + 3.0 - time.time()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        return self.press_started_at > self.heard_at or self.press is not None
+
     async def run_plan(self, plan, text, hint, via, unknown_mode=None):
         low = text.lower()
         if plan.get("by") and plan["by"] == self.cfg.get("local_model"):
@@ -1200,7 +1361,8 @@ class App:
                     st["tool"], st["args"] = "agent", {"task": text + self.CHANGE_ME}
         steps = [x for x in (self.plan_step(s, text, hint, len(plan["steps"]) == 1) for s in plan["steps"]) if x]
         if hint and hint[0] in ("remember", "forget", "memories", "note", "timer", "alarm", "timer_cancel", "power",
-                                "undo", "repeat", "lock", "briefing", "help") and len(steps) == 1 and steps[0][0] != hint[0]:
+                                "undo", "repeat", "lock", "briefing", "help") and len(steps) == 1 and steps[0][0] != hint[0] \
+                and not (steps[0][0] == "later" and hint[0] in ("timer", "alarm")):   # "at 3:15 do X" is not an alarm
             steps = [(hint[0], dict(hint[1]))]       # wording the matcher never gets wrong
         if unknown_mode and [n for n, _ in steps] in (["mixer_profile"], ["clarify"], ["custom"]):
             steps = [("unknown_mode", dict(unknown_mode))]   # "X mode" that does not exist yet: offer to make it
@@ -1228,6 +1390,10 @@ class App:
             self.how = how
             if name == "clarify":
                 q = str(args.get("question") or "What did you mean?")
+                if await self.went_on(text):
+                    log(f'not asking "{q[:60]}": the user pressed again right after (a slip into dictation)')
+                    return self.record(text, "ignore", {"why": "the user pressed again right away"},
+                                       {"ok": True, "say": "", "detail": f"Would have asked: {q}"}, "brain")
                 self.say(q)
                 self.expect_until = time.time() + ANSWER_WINDOW
                 return self.record(text, "clarify", {}, ok(q), "brain")
@@ -1542,6 +1708,79 @@ class App:
                       qkind=q["kind"], options=opts, question=q["what"],
                       choose=lambda picks: (a.choose(picks), ok("Okay, I've passed that on."))[1])
 
+    def schedule_followups(self, a):
+        """An agent finished with COME_BACK / REMIND_USER (or its report said the job goes on later, ): a timer
+        resumes the same session then (kind agent_back), reminders are ordinary labelled timers.
+        -> a short sentence to add to what is said ("I'll check back at 3:15 p.m."), or "" """
+        cb, rem = getattr(a, "followups", (None, [])) or (None, [])
+        a.followups = (None, [])
+        said = []
+        if cb == "never" or (cb and a.back_at):
+            self.timers = [t for t in self.timers if not (t.get("kind") == "agent_back" and t.get("agent") == a.id)]
+            if cb == "never" and a.back_at:
+                said.append("I won't check back on it.")
+            a.back_at, a.back_todo = 0, ""
+        if isinstance(cb, dict):
+            sec, nice = tools.when_seconds(cb["when"])
+            if not sec:
+                sec, nice = tools.when_seconds("in 30 minutes")     # it wants to come back but the time is garbled
+                log(f"agent {a.id} COME_BACK time not understood: {cb['when']!r}; using 30 minutes")
+            sec = min(max(60, int(sec)), 3 * 86400)
+            if (a.back_n or 0) >= 30:
+                log(f"agent {a.id} wanted a 31st come-back: not scheduled")
+                said.append("It wanted to check back again, but it has already checked back 30 times, so I stopped it there.")
+            else:
+                a.back_at, a.back_todo, a.back_n = time.time() + sec, cb.get("todo") or a.task, (a.back_n or 0) + 1
+                self.add_timer(sec, "Back: " + a.title.rstrip("."), kind="agent_back", at=nice, agent=a.id,
+                               todo=a.back_todo, when=cb["when"])
+                agents.agent_log(a, f"=== COMES BACK at {nice} (in {tools.spoken_duration(sec)}) to: {a.back_todo}")
+                said.append(f"I'll check back at {nice}." if sec >= 3600 or not nice else
+                            f"I'll check back in {tools.spoken_duration(sec)}.")
+        for r in rem or []:
+            sec, nice = tools.when_seconds(r["when"])
+            if not sec:
+                log(f"agent {a.id} REMIND_USER time not understood: {r!r}")
+                continue
+            text = r["text"].strip().rstrip(".")
+            self.add_timer(min(max(60, int(sec)), 7 * 86400), text, kind="timer", at=nice, agent=a.id)
+            agents.agent_log(a, f"=== REMINDS HIM at {nice}: {text}")
+            said.append(f"I'll remind you at {nice} to {text[:1].lower() + text[1:]}." if re.match(
+                r"(?:take|swap|check|put|plug|unplug|sign|turn|change|load|empty|start|stop|grab|pick|go|move)\b", text, re.I)
+                else f"I'll remind you at {nice}: {text}.")
+        a.m.save()
+        return " ".join(said)
+
+    def _agent_back(self, t):
+        """A come-back timer is due: the same agent session carries on with what it planned."""
+        a = self.agents.get(t.get("agent") or "")
+        if not a:
+            log(f"come-back for a gone agent dropped: {t.get('label')}")
+            return
+        if a.status in ("starting", "running", "waiting") or not a.back_at:
+            # at work again (the user talked to it) or the user stopped it: the planned look is kept for when it is idle again,
+            # unless it was cancelled
+            if a.back_at and a.status in ("starting", "running", "waiting"):
+                self.add_timer(120, t.get("label", ""), kind="agent_back", at=t.get("at", ""), agent=a.id,
+                               todo=t.get("todo", ""), when=t.get("when", ""))
+            return
+        late = int((time.time() - t["due"]) // 60)
+        todo = t.get("todo") or a.back_todo or a.task
+        a.back_at, a.back_todo = 0, ""
+        agents.agent_log(a, f"=== COMING BACK as planned ({late} min late)" if late > 2 else "=== COMING BACK as planned")
+        log(f"agent {a.id} comes back: {todo[:120]}")
+        if not llm.cloud_ok():           # Claude is out: it picks up as soon as Claude is back
+            a.status, a.limit_paused = "stopped", True
+            with open(a.inbox, "a") as f:
+                f.write(f"(Your planned check-back is due: {todo})\n\n")
+            a.m.changed(a)
+            return
+        a.resume(f"It is now {time.strftime('%-I:%M %p on %a %b %-d')}. You planned to come back now "
+                 f"({t.get('when') or 'at this time'}) to: {todo}\n"
+                 + (f"This is {late} minutes later than planned (the PC was asleep or deskhand was off).\n"
+                    if late > 2 else "")
+                 + "Check the current state first, then do it. Finish as usual (report, then SPOKEN); if it still "
+                   "needs more time, end with COME_BACK / TO again. The user hears your SPOKEN line, so say how it ended.")
+
     def _agent_changed(self, a, finished):
         self.emit({"event": "agent", "agent": a.public()})
         if not finished:
@@ -1566,7 +1805,9 @@ class App:
                 self.say((a.spoken or "Nothing is running.").rstrip(".") + "."
                          + (" I've stopped the check-ins." if n else ""))
             elif a.status in ("done", "failed"):
-                self.say(a.spoken or "That task is finished.")
+                later = self.schedule_followups(a) if a.status == "done" else ""
+                self.say(((a.spoken or "That task is finished.").rstrip() + (" " + later if later else "")).strip(),
+                         who=a.title)
                 self.last_detail = a.report
                 self.record(f"(agent finished) {a.title}", "agent_done", {"id": a.id},
                             {"ok": a.status == "done", "say": a.spoken, "detail": a.report[-1500:]}, "agent")
@@ -1819,6 +2060,12 @@ class App:
             if agents.is_long_title(a.title) or a.title.lower().startswith(a.task.lower()[:30]):
                 self.name_agent(a)
         threading.Thread(target=borrow.watch_his_input, daemon=True).start()
+        threading.Thread(target=self.watch_esc_esc, daemon=True).start()
+        try:
+            from . import desk_audio
+            desk_audio.start()                 # the user never hears an agent desk
+        except Exception as e:  # noqa: BLE001
+            log(f"desk audio guard failed to start: {e}")
         kept = self.agents.reattach()
         if kept:
             log(f"following {len(kept)} agent(s) that kept running through the restart: {', '.join(x.id for x in kept)}")
@@ -2095,6 +2342,9 @@ def t_agent_desk(app, state="show", desk=None, **_):
     s = "stop" if s in ("stop", "close", "quit", "off") else "hide" if s == "hide" else "show"
     want = next((a for a in app.agents.agents if a.status == "waiting" and getattr(a, "desk", None)), None) or \
         next((a for a in reversed(app.agents.agents) if a.status in ("running", "starting") and getattr(a, "desk", None)), None)
+    drv = [d for d in (getattr(app, "desk_drives", {}) or {}).values() if d.get("desk")]
+    if not want and drv:                     # a fast screen task on a desk counts too (the newest)
+        want = type("D", (), {"desk": int(max(drv, key=lambda d: d["started"])["desk"])})()
     try:
         n = int(desk) if desk else (want.desk if want else 1)
     except (TypeError, ValueError):

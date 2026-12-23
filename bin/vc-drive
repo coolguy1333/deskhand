@@ -1,0 +1,1052 @@
+#!/usr/bin/python3
+"""vc-drive: fast hands. Give it a goal; it looks, clicks and types until the goal is done (about 1-2 s a step).
+
+  vc-drive "goal in plain words"                     on the agent's own desk (an agent's default); run by HIM or
+                                                     deskhand (no agent): on a FREE agent desk (= --desk auto)
+  vc-drive --desk 5|auto "goal"                      on that agent desk / any free one (never one an agent or
+                                                     another screen task is using; prints "DESK: n" first)
+  vc-drive --screen main "goal"                      on their screen (main | left | touch | all); agents only with
+                                                     their permission, exactly as for vc-screen
+  vc-drive --show --screen main "where is the export button?"
+                                                     only SHOW them (circles/arrows/labels drawn on their screen),
+                                                     never click or type
+  --boss sonnet|opus|none   the supervisor behind the fast hands (default sonnet; see below)
+  options: --model sonnet|haiku|opus (default: drive_model setting = haiku, and Sonnet takes over by itself
+           after two misses in a row or when Haiku gives up)   --steps N (default 40)
+  --ledger FILE    keep a LEDGER of items (levels, maps, files...) the hands report won/lost/skipped, in FILE
+                   (or VC_DRIVE_LEDGER; without it, only for this drive). The driver, not the model, counts: it
+                   shows the ledger, warns when a won item is started again, and after --max-tries N losses
+                   (default 3, VC_DRIVE_MAX_TRIES) tells it to move on.
+  --game btd6      game rules and checks (VC_DRIVE_GAME; on by itself when the goal names Bloons TD 6): no Esc or
+                   UPGRADES clicks during a map, a placement check (cash did not drop = the spot was bad, remembered
+                   per map), a spend rule, and each map's notes from ~/.claude/skills/btd6-player/maps.md.
+  Cheap waiting: the hands can send {"do":"watch",...}: the driver takes pictures without model calls
+  and asks the model again only when the watched box changes (or stops changing), or the time is up.
+
+Why it is fast: one warm Claude session that is sent each picture directly (no Read step), answers with
+SEVERAL actions at once, no MCP servers, skills or Claude Code tools loaded (~1 s a turn instead of ~5-8 s for an
+agent's act-then-read). The actions themselves run through vc-screen / vc-desk, so every rule they keep (their
+screen permission, their keyboard, the settle wait, pictures) still holds.
+
+Two tiers: fast HANDS (Haiku, ~1 s a step) click and type; a BOSS (Sonnet or Opus, runs in
+parallel so the hands never wait) watches the whole job like a person would: it plans, looks things up on the web,
+sets the next sub-goal, spots loops and wasted moves, answers the hands' questions, and checks "done" before it
+counts. The hands only stop for them when the boss agrees only the user can help.
+
+Output, one line each: STEP n (t s): what it saw -> what it did ; SAY: words for them ; and at the end one of
+  DONE: <result>        exit 0
+  NEEDS_USER: <question> exit 3   (sign-in, a choice only the user can make, or a step with real consequences)
+  STUCK: <why>          exit 4
+  STOPPED               exit 5   (Esc twice, SIGTERM, or `vc-drive --stop`)
+`vc-drive --stop` stops every running drive on their screens (`--stop all`: desks too). Running drives are listed in
+$XDG_RUNTIME_DIR/deskhand/drive/.
+"""
+import base64
+import io
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VC_SCREEN = os.path.join(ROOT, "bin", "vc-screen")
+VC_DESK = os.path.join(ROOT, "bin", "vc-desk")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
+DRIVES = os.path.join(RUN, "drive")
+FRESH_AFTER = 14                    # turns per Claude session; then a fresh one with a summary (keeps turns fast)
+
+SYSTEM = """You are the hands of the user's voice assistant: you work a computer screen to reach a goal, fast.
+Each turn you get the current picture(s) and what your last actions did. Reply with ONE JSON object, nothing else:
+{"actions": [ ... ],
+ "see": "<=10 words: what matters in the picture now",
+ "say": "",            // optional: one short sentence for them, only at a real milestone (spoken aloud)
+ "draw": [ ... ],      // optional: marks to SHOW them something (see below)
+ "done": false, "result": "",       // done=true only when the picture SHOWS the goal is reached; result = 1-2 plain sentences
+ "needs_user": "",      // a question for them, when only the user can do or decide the next step (stops you)
+ "stuck": "",         // why you cannot go on (stops you)
+ "state": {},          // optional: a few key facts you read in the picture (level, score, money, page, ...)
+ "record": {}}         // optional: {"item":"<level/map/file name>","result":"won"|"lost"|"skipped"} when one ENDS:
+                       // the driver keeps a LEDGER of these and shows it to you; trust it over your memory
+
+ACTIONS (x, y = pixels in the picture of that screen; the middle of the thing you aim at):
+ {"do":"click","x":0,"y":0}            add "button":"right"|"double" when needed{screen_arg}
+ {"do":"type","text":"..."}            types into what has focus (click the field first)
+ {"do":"key","keys":"ctrl+l"}          enter, tab, esc, ctrl+a, alt+left, ...
+ {"do":"scroll","x":0,"y":0,"clicks":5}   positive = down, negative = up
+ {"do":"drag","x1":0,"y1":0,"x2":0,"y2":0}
+ {"do":"move","x":0,"y":0}             hover
+ {"do":"wait","seconds":1.5}           only for something slow, like a page load{extra_actions}
+ {"do":"watch","seconds":60,"box":[x,y,w,h],"until":"change"}   WAIT CHEAPLY: nothing for you to do until
+                                       something happens (a round playing out, a download, a render, a reply):
+                                       the driver takes cheap pictures without asking you, and wakes you as soon
+                                       as the box (or the whole picture, if no box) changes clearly, or with
+                                       "until":"still" once it stops changing; or when the seconds (max 180) are up.
+                                       Pick a box around what will change when you are needed (a counter, a
+                                       progress bar, where a popup/result appears). Put it LAST in the list.
+ (Your BOSS, a smarter model, watches in parallel and sends NEXT SUB-GOAL / TIPS: follow them. research and
+ think below go to the boss when there is one.)
+ {"do":"research","question":"..."}    LOOK IT UP: a helper searches the web and reads guides/wikis/docs and
+                                       answers (10-60 s). Use it as soon as you don't know how an app or game
+                                       works, what a thing means, or where a feature lives: don't guess for long.
+ {"do":"think","about":"..."}          THINK HARDER: a stronger, slower model looks at the picture and everything
+                                       so far and writes a plan (10-40 s). Use it for real decisions, strategy, or
+                                       when you keep failing. Both answers are kept as KNOWLEDGE for the whole job.
+ Put research/think as the ONLY action in a turn.
+SPEED: put SEVERAL actions in one turn whenever you can predict the result (click a field, type, press enter;
+ctrl+l, type an address, enter). End the list at the first action whose result you must SEE before going on.
+Every list waits by itself until the screen stops changing, then you get a new picture: never add waits for that.
+After the actions you get a "change" line: "NOTHING changed" means the click missed or the app is busy: look again,
+do not repeat blindly. If a step failed twice, try another way (keyboard shortcut, menu, search box).
+FIGURE THINGS OUT YOURSELF: when you don't know where something is or how something works, explore: open menus
+and tabs, hover for tooltips, read help/tutorial screens, try the likely buttons (and undo with esc/back). That is
+your job, not on_user_screen. needs_user is ONLY for things the user alone can do or decide (passwords, codes, paying, a real-world
+choice the goal leaves open), or after you have truly searched everywhere reasonable (15+ steps) and found nothing.
+Drawing marks is for showing HIM something; don't draw while you are just working.
+SAFETY: do not buy, pay, send or post a message, delete, submit something with real consequences, accept terms or
+change account/security settings unless the goal says to do exactly that; then do it. Otherwise stop with
+needs_user, saying what is ready. Passwords, 2-factor codes and captchas: needs_user. Never type a password you were
+not given in the goal.
+DRAW (marks on their screen that fade after a few seconds{draw_note}): {"shape":"circle"|"box"|"arrow"|"underline"|"label",
+ "x":0,"y":0,"w":0,"h":0,"text":"short words"{draw_screen}}  (x,y = middle of the thing; w,h = its size; arrow points at x,y)
+{mode_rules}"""
+
+SHOW_RULES = """SHOW MODE: you must NOT click, type or press keys at all: actions stays []. Find the thing in question and
+draw it (a circle or arrow plus a 1-4 word label; several marks for several steps, numbered "1", "2"...). You may
+scroll only if the thing is off screen. Then done=true with result = one sentence saying where it is."""
+
+
+def emit(line):
+    print(line, flush=True)
+
+
+# ------------------------------------------------------------------ where it works
+class Surface:
+    """Their screens through vc-screen, or the agent's desk through vc-desk. Keeps the latest picture of each screen."""
+
+    def __init__(self, screen=None):
+        self.screen = screen                 # None = the agent desk
+        self.cli = VC_SCREEN if screen else VC_DESK
+        self.pictures = {}                   # name -> png path
+        self.names = []
+        if screen:
+            out = subprocess.run([VC_SCREEN, "screens"], capture_output=True, text=True, timeout=20).stdout
+            self.names = [ln.split(":")[0] for ln in out.splitlines() if ":" in ln]
+            if screen != "all" and screen not in self.names and len(self.names) == 1:
+                self.screen = self.names[0]  # remote: one screen, any name means it
+
+    @property
+    def on_user_screen(self):
+        return self.screen is not None
+
+    def default_screen(self):
+        return self.screen if self.screen != "all" else ("main" if "main" in self.names else self.names[0])
+
+    helper = None                            # `vc-screen --serve` / `vc-desk --serve`, kept for this drive only
+
+    def _helper(self):
+        if self.helper is not None and self.helper.poll() is None:
+            return self.helper
+        try:
+            self.helper = subprocess.Popen([self.cli, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                                           env={**os.environ, "VC_SERVE_IDLE": "120"})
+        except OSError:
+            self.helper = None
+        return self.helper
+
+    def close(self):
+        """The drive is done: tell the helper it is no longer needed (it exits), so nothing is left running.
+        -> True when it said goodbye."""
+        h, self.helper = self.helper, None
+        if h is None or h.poll() is not None:
+            return False
+        try:
+            h.stdin.write(json.dumps({"bye": True}) + "\n")
+            h.stdin.flush()
+            said = '"bye"' in (h.stdout.readline() or "")
+            h.wait(timeout=5)
+            return said
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            h.kill()
+            return False
+
+    def _run(self, args, timeout=90):
+        code, out = None, ""
+        h = self._helper()
+        if h is not None:
+            try:
+                h.stdin.write(json.dumps({"argv": args}) + "\n")
+                h.stdin.flush()
+                line = h.stdout.readline()
+                if line:
+                    r = json.loads(line)
+                    code, out = r.get("code", 1), r.get("out", "")
+            except (OSError, ValueError):
+                code = None
+            if code is None:                  # the helper died: plain runs from now on
+                h.kill()
+                self.helper = False
+        if code is None:
+            try:
+                r = subprocess.run([self.cli] + args, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False, "the action took too long (over 90 s)"
+            code, out = r.returncode, r.stdout + ("\n" + r.stderr if r.stderr.strip() else "")
+        for ln in out.splitlines():
+            m = re.match(r"^(\S+\.(?:png|jpg))\s+(?:screen '([\w-]+)'|the agent desk)", ln)
+            if m and "close-up" not in ln:
+                self.pictures[m.group(2) or "desk"] = m.group(1)
+        return code == 0, out.strip()
+
+    def look(self):
+        return self._run(["shot", self.screen] if self.on_user_screen else ["shot"])
+
+    def act(self, actions):
+        """-> (ok, text from vc-screen/vc-desk: picture + change lines or the error)"""
+        parts = []
+        for a in actions:
+            p = self._part(a)
+            if p:
+                parts += ([","] if parts else []) + p
+        if not parts:
+            return True, "no actions"
+        return self._run(["do"] + parts)
+
+    def _part(self, a):
+        d = str(a.get("do", "")).lower()
+        num = lambda k, dflt=0: str(int(round(float(a.get(k, dflt)))))     # noqa: E731
+        scr = [str(a.get("screen") or self.default_screen())] if self.on_user_screen else []
+        try:
+            if d == "click":
+                b = str(a.get("button", "left")).lower()
+                return ["click"] + scr + [num("x"), num("y")] + ({"right": ["--right"], "double": ["--double"],
+                                                                   "middle": ["--middle"]}.get(b, []))
+            if d == "type":
+                return ["type", str(a.get("text", ""))]
+            if d == "key":
+                return ["key", str(a.get("keys") or a.get("key") or "")]
+            if d == "scroll":
+                return ["scroll"] + scr + [num("x"), num("y"), num("clicks", 3)]
+            if d == "drag":
+                return ["drag"] + scr + [num("x1"), num("y1"), num("x2"), num("y2")]
+            if d == "move":
+                return ["move"] + scr + [num("x"), num("y")]
+            if d == "wait":
+                return ["wait", str(min(max(float(a.get("seconds", 1)), 0.2), 10))]
+            if d == "open" and not self.on_user_screen:
+                return ["open", str(a.get("url", ""))]
+        except (TypeError, ValueError):
+            return None
+        return None
+
+    def draw(self, marks):
+        if not self.on_user_screen or not marks:
+            return
+        by = {}
+        for m in marks:
+            if isinstance(m, dict) and m.get("shape"):
+                by.setdefault(str(m.get("screen") or self.default_screen()), []).append(m)
+        for name, ms in by.items():
+            args = ["draw", name]
+            for k, m in enumerate(ms[:8]):
+                try:
+                    args += ([","] if k else []) + [str(m["shape"]), str(int(m.get("x", 0))), str(int(m.get("y", 0)))]
+                    if m.get("w") or m.get("h"):
+                        args += [str(int(m.get("w") or 0)), str(int(m.get("h") or 0))]
+                except (TypeError, ValueError):
+                    continue
+                if m.get("text"):
+                    args += ["--text", str(m["text"])[:60]]
+            subprocess.run([VC_SCREEN] + args + ["--ttl", "12"], capture_output=True, timeout=10)
+
+    def images(self):
+        """-> [(name, base64 jpeg)] of the latest pictures (all screens when 'all')."""
+        out = []
+        from PIL import Image
+        for name, path in sorted(self.pictures.items()):
+            if self.on_user_screen and self.screen != "all" and name != self.screen:
+                continue
+            try:
+                im = Image.open(path)
+                if path.endswith(".jpg"):                 # already JPEG (vc-drive asks for that): send as is
+                    with open(path, "rb") as f:
+                        data = f.read()
+                else:
+                    buf = io.BytesIO()
+                    im.convert("RGB").save(buf, "JPEG", quality=80)
+                    data = buf.getvalue()
+            except OSError:
+                continue
+            out.append((name, f"{im.width}x{im.height}", base64.b64encode(data).decode()))
+        return out
+
+
+# ------------------------------------------------------------------ looking things up, thinking harder
+CLAUDE_FLAGS = ["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
+
+
+def _claude_once(prompt, system, model, effort, tools="", images=(), timeout=240):
+    """One separate Claude call (not the fast session). images = [(name, size, b64)]. -> text"""
+    content = []
+    for name, size, b64 in images:
+        content += [{"type": "text", "text": f"Picture of {name} ({size}):"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}]
+    content.append({"type": "text", "text": prompt})
+    cmd = ["claude", "-p", "--model", model, "--effort", effort, "--input-format", "stream-json",
+           "--output-format", "stream-json", "--verbose", "--tools", tools, "--system-prompt", system] + CLAUDE_FLAGS
+    if tools:
+        cmd += ["--allowedTools", tools.replace(",", " ")]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"))}
+    try:
+        r = subprocess.run(cmd, input=json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n",
+                           capture_output=True, text=True, timeout=timeout, env=env, cwd=RUN)
+    except subprocess.TimeoutExpired:
+        return "(it took too long)"
+    for line in reversed(r.stdout.splitlines()):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") == "result":
+            return (e.get("result") or "").strip() or "(no answer)"
+    return "(no answer)"
+
+
+def research(question, goal):
+    return _claude_once(
+        f"The UI driver is working on: {goal}\n\nIts question: {question}",
+        "You help a fast UI-automation agent that is clicking through an app or game. Search the web and read the "
+        "most useful pages (official docs, wikis, guides, forum answers). Answer with concrete, practical facts and "
+        "steps it can act on (which menu, which button, what unlocks what, what order). Under 200 words, no fluff. "
+        "Say plainly if sources disagree or you found nothing reliable.",
+        model="sonnet", effort="medium", tools="WebSearch,WebFetch")
+
+
+def think_hard(about, goal, history, knowledge, images):
+    return _claude_once(
+        f"GOAL: {goal}\n\nKNOWLEDGE so far:\n{knowledge or '(none)'}\n\nWhat was done (oldest first):\n"
+        f"{history or '(nothing yet)'}\n\nThe fast driver asks you to think about: {about}",
+        "You are the careful planner behind a fast UI-automation agent. Look at the current picture and everything "
+        "done so far. Work out what is really going on and the best next moves. Answer with a short numbered plan "
+        "(what to click or do, in order, with what to look for) and any pitfalls. Under 200 words.",
+        model="sonnet", effort="high", images=images)
+
+
+# ------------------------------------------------------------------ the boss (supervisor)
+BOSS_SYSTEM = """You are the BOSS of a fast UI-automation agent. The HANDS (a quick model) click and type about once a
+second; you watch the whole job the way a smart person looking over their shoulder would, and steer.
+Each time you are called you get the goal, what the hands did since your last look, your current sub-goal, and
+the latest picture(s). You may use WebSearch and WebFetch to learn how the app or game works (guides, wikis,
+docs, forum answers): do that whenever the hands seem unsure, early in an unfamiliar app, or before a big
+decision; keep it to what is needed (usually 0-2 searches per call, more when stuck).
+Think about: is the work on track? Are the hands looping, repeating a miss, wasting moves (e.g. redoing something
+already done, starting things twice)? What is the best NEXT concrete objective? What facts do they need (where a
+button is, what unlocks what, what order)?
+Reply with ONE JSON object and nothing else:
+{"assessment": "<1-2 sentences: where things stand>",
+ "subgoal": "<the next concrete objective for the hands, <=35 words>",
+ "tips": "<facts and warnings they need right now, <=80 words, or empty>",
+ "verdict": "continue" | "done" | "needs_user" | "give_up",
+ "result": "<when done: 1-3 plain sentences on what was achieved>",
+ "question": "<when needs_user: the one question for them>",
+ "say": "<optional: one short spoken sentence for a REAL milestone, else empty>"}
+verdict done ONLY when the picture and history show the whole goal is reached. needs_user ONLY for what the user alone
+can do or decide (passwords, codes, paying, a real-world choice). give_up only after real effort and research.
+Safety is the same as for the hands: nothing bought, sent, deleted or submitted unless the goal says so."""
+
+
+class Boss:
+    """The supervisor: one warm Claude session (Sonnet/Opus, with web search) that keeps its own memory of the job.
+    review() can run in a background thread; ask() blocks. One call at a time (lock)."""
+
+    FRESH_AFTER = 20
+
+    def __init__(self, model, goal, where):
+        import threading
+        self.model, self.goal, self.where = model, goal, where
+        self.proc, self.calls = None, 0
+        self.lock = threading.Lock()
+        self.latest, self.fresh = None, False       # last verdict; fresh = not yet shown to the hands
+        self.thread = None
+        self.memory = []                             # its own notes, carried into a fresh session
+        self.last_at, self.last_step = 0.0, 0
+
+    def start(self):
+        cmd = ["claude", "-p", "--model", self.model, "--effort", "medium", "--input-format", "stream-json",
+               "--output-format", "stream-json", "--verbose", "--tools", "WebSearch,WebFetch",
+               "--allowedTools", "WebSearch WebFetch", "--system-prompt", BOSS_SYSTEM] + CLAUDE_FLAGS
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"))}
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, bufsize=1, env=env, cwd=RUN, start_new_session=True)
+        self.calls = 0
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.stdin.close()
+                self.proc.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                self.proc.kill()
+        self.proc = None
+
+    def _call(self, text, images):
+        with self.lock:
+            if self.proc is None or self.proc.poll() is not None or self.calls >= self.FRESH_AFTER:
+                self.close()
+                self.start()
+                if self.memory:
+                    text = "YOUR NOTES FROM EARLIER IN THIS JOB:\n" + "\n".join(self.memory[-12:]) + "\n\n" + text
+            content = []
+            for name, size, b64 in images:
+                content += [{"type": "text", "text": f"Picture of {name} ({size}):"},
+                            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}]
+            content.append({"type": "text", "text": text})
+            self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
+            self.proc.stdin.flush()
+            self.calls += 1
+            for line in self.proc.stdout:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("type") == "result":
+                    d = parse(e.get("result") or "")
+                    if d is None:
+                        d = {"assessment": "", "subgoal": "", "tips": (e.get("result") or "")[:400],
+                             "verdict": "continue"}
+                    self.memory.append(f"- {d.get('assessment', '')[:160]} | next: {d.get('subgoal', '')[:120]}")
+                    return d
+            return None
+
+    def prompt(self, step, since, subgoal, extra=""):
+        return (f"GOAL: {self.goal}\nWhere: {self.where}\nStep {step}. Your current sub-goal for the hands: "
+                f"{subgoal or '(none yet: set the first one)'}\n\nWhat the hands did since your last look (oldest "
+                f"first):\n{since or '(nothing yet: this is the start)'}\n\n{extra}".strip())
+
+    def review_async(self, step, since, subgoal, images):
+        """A regular look, in the background: the hands keep working meanwhile."""
+        import threading
+        if self.thread is not None and self.thread.is_alive():
+            return False
+        self.last_at, self.last_step = time.time(), step
+
+        def go():
+            try:
+                d = self._call(self.prompt(step, since, subgoal), images)
+            except Exception as e:  # noqa: BLE001
+                d = None
+                emit(f"BOSS: (review failed: {type(e).__name__})")
+            if d:
+                self.latest, self.fresh = d, True
+        self.thread = threading.Thread(target=go, daemon=True)
+        self.thread.start()
+        return True
+
+    def ask(self, step, since, subgoal, images, why):
+        """A look the hands wait for (a question, stuck, needs_user, done). -> verdict dict or None"""
+        if self.thread is not None and self.thread.is_alive():
+            self.thread.join(240)
+        self.last_at, self.last_step = time.time(), step
+        try:
+            d = self._call(self.prompt(step, since, subgoal, extra=f"THE HANDS NEED YOU NOW: {why}"), images)
+        except Exception:  # noqa: BLE001
+            d = None
+        if d:
+            self.latest, self.fresh = d, False
+        return d
+
+
+def boss_note(d):
+    out = f"BOSS (your supervisor) says: {d.get('assessment', '')}".strip()
+    if d.get("subgoal"):
+        out += f"\nNEXT SUB-GOAL: {d['subgoal']}"
+    if d.get("tips"):
+        out += f"\nTIPS: {d['tips']}"
+    return out
+
+
+# ------------------------------------------------------------------ the model
+class Brain:
+    """One warm `claude -p` in stream-json mode: each turn = one user message with pictures, one JSON answer."""
+
+    def __init__(self, model, system):
+        self.model, self.system = model, system
+        self.proc = None
+        self.turns = 0
+
+    def start(self):
+        cmd = ["claude", "-p", "--model", self.model, "--input-format", "stream-json", "--output-format",
+               "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config",
+               "--disable-slash-commands",
+               "--no-session-persistence", "--effort", "low", "--system-prompt", self.system]
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"))}
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, bufsize=1, env=env, cwd=RUN, start_new_session=True)
+        self.turns = 0
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.stdin.close()
+                self.proc.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                self.proc.kill()
+        self.proc = None
+
+    def ask(self, text, images, early=None):
+        """-> the reply text. early(list) is called once, AS SOON AS the reply's "actions" list is complete, while the
+        rest of the reply is still being written (the clicking starts ~0.1-0.3 s sooner)."""
+        if self.proc is None or self.proc.poll() is not None:
+            self.start()
+        content = []
+        for name, size, b64 in images:
+            content.append({"type": "text", "text": f"Picture of {name} ({size}):"})
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}})
+        content.append({"type": "text", "text": text})
+        self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
+        self.proc.stdin.flush()
+        self.turns += 1
+        sofar, fired = "", early is None
+        for line in self.proc.stdout:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not fired and e.get("type") == "stream_event":
+                delta = (e.get("event") or {}).get("delta") or {}
+                if delta.get("type") == "text_delta":
+                    sofar += delta.get("text", "")
+                    acts = actions_so_far(sofar)
+                    if acts is not None:
+                        fired = True
+                        early(acts)
+                continue
+            if e.get("type") == "result":
+                if e.get("is_error"):
+                    raise RuntimeError(str(e.get("result") or e.get("subtype"))[:300])
+                return e.get("result") or ""
+        raise RuntimeError("Claude stopped answering")
+
+
+def actions_so_far(text):
+    """The "actions" list of a reply that is still being written, once its closing ] has arrived. -> list or None"""
+    i = text.find('"actions"')
+    if i < 0:
+        return None
+    j = text.find("[", i)
+    if j < 0:
+        return None
+    depth, in_str, esc = 0, False, False
+    for k in range(j, len(text)):
+        c = text[k]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+            if depth == 0:
+                try:
+                    v = json.loads(text[j:k + 1])
+                except ValueError:
+                    return None
+                return v if isinstance(v, list) else None
+    return None
+
+
+def parse(text):
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        return None
+    try:
+        d = json.loads(m.group())
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
+
+
+# ------------------------------------------------------------------ running drives (for --stop and Esc twice)
+def register(surface, goal):
+    os.makedirs(DRIVES, exist_ok=True)
+    path = os.path.join(DRIVES, str(os.getpid()))
+    with open(path, "w") as f:
+        json.dump({"pid": os.getpid(), "where": surface.screen or "desk",
+                   "desk": None if surface.screen else int(os.environ.get("VC_DESK") or 1), "goal": goal[:200],
+                   "agent": os.environ.get("VC_AGENT_WORK", ""), "started": time.time()}, f)
+    return path
+
+
+def stop_all(desks_too=False):
+    n = 0
+    for name in os.listdir(DRIVES) if os.path.isdir(DRIVES) else []:
+        path = os.path.join(DRIVES, name)
+        try:
+            d = json.load(open(path))
+            if d.get("where") == "desk" and not desks_too:
+                continue
+            os.kill(int(d["pid"]), signal.SIGTERM)
+            n += 1
+        except (OSError, ValueError, KeyError):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    print(f"stopped {n} drive(s)")
+
+
+STOP = {"now": False}
+
+
+def esc_esc_since(t):
+    """The user pressed Escape twice (vc/borrow.py touches this file) after time t."""
+    try:
+        return os.path.getmtime(os.path.join(RUN, "esc-esc")) > t
+    except OSError:
+        return False
+
+
+YIELD_QUIET = float(os.environ.get("VC_DRIVE_YIELD", "2.5"))   # s of no input from them before it carries on
+
+
+def his_input_since(t):
+    """The user used their own keyboard or mouse after time t (vc/borrow.py touches this file, at most once a second;
+    the assistant's own pointer is not one of their devices)."""
+    try:
+        return os.path.getmtime(os.path.join(RUN, "his-input")) > t - 1.0
+    except OSError:
+        return False
+
+
+def wait_for_him(started):
+    """on their screens, when the user touches their mouse/keyboard, stop acting until the user has left them alone for
+    YIELD_QUIET s (the user and the driver share one pointer). -> True if it waited."""
+    if not his_input_since(time.time() - 0.2):
+        return False
+    emit("PAUSED: the user is using their mouse/keyboard; waiting until the user stops")
+    while his_input_since(time.time() - YIELD_QUIET + 1.0):
+        if STOP["now"] or esc_esc_since(started):
+            return True
+        time.sleep(0.25)
+    emit("RESUMED")
+    return True
+
+
+def _on_signal(*_):
+    STOP["now"] = True
+    raise KeyboardInterrupt
+
+
+# ------------------------------------------------------------------ main loop
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    if a[0] == "--stop":
+        stop_all(a[1:2] == ["all"])
+        return 0
+    screen, show, model, steps = None, False, None, 40
+    boss_model = os.environ.get("VC_DRIVE_BOSS", "sonnet")
+    desk_arg = ""
+    ledger_path = os.environ.get("VC_DRIVE_LEDGER") or None
+    max_tries = int(os.environ.get("VC_DRIVE_MAX_TRIES", "3"))
+    game = os.environ.get("VC_DRIVE_GAME", "")
+    goal = []
+    i = 0
+    while i < len(a):
+        x = a[i]
+        if x == "--screen" and i + 1 < len(a):
+            screen, i = a[i + 1], i + 2
+            continue
+        if x == "--desk":
+            screen = None
+            if i + 1 < len(a) and (a[i + 1].isdigit() or a[i + 1] == "auto"):
+                desk_arg, i = a[i + 1], i + 2
+                continue
+        elif x == "--show":
+            show = True
+        elif x == "--model" and i + 1 < len(a):
+            model, i = a[i + 1], i + 2
+            continue
+        elif x == "--boss" and i + 1 < len(a):
+            boss_model, i = a[i + 1], i + 2
+            continue
+        elif x == "--steps" and i + 1 < len(a):
+            steps, i = int(a[i + 1]), i + 2
+            continue
+        elif x == "--ledger" and i + 1 < len(a):
+            ledger_path, i = os.path.abspath(a[i + 1]), i + 2
+            continue
+        elif x == "--max-tries" and i + 1 < len(a):
+            max_tries, i = int(a[i + 1]), i + 2
+            continue
+        elif x == "--game" and i + 1 < len(a):
+            game, i = a[i + 1], i + 2
+            continue
+        else:
+            goal.append(x)
+        i += 1
+    goal = " ".join(goal).strip()
+    if not goal:
+        emit("STUCK: no goal given")
+        return 4
+    if show and not screen:
+        screen = "main"
+    if not model:
+        try:
+            sys.path.insert(0, ROOT)
+            from vc import config
+            model = config.load().get("drive_model", "haiku")
+        except Exception:  # noqa: BLE001
+            model = "haiku"
+        auto = True                          # Haiku first (fastest); Sonnet takes over when it misses or gets stuck
+    else:
+        auto = False
+
+    if not screen and not os.environ.get("VC_AGENT_WORK"):
+        # not an agent (agents always work on the desk deskhand gave them): pick a desk nobody is using
+        if not desk_arg and not os.environ.get("VC_DESK"):
+            desk_arg = "auto"
+        if desk_arg == "auto":
+            sys.path.insert(0, ROOT)
+            from vc import desks
+            n = desks.free_desk()
+            if n is None:
+                emit("STUCK: every agent desk is in use right now")
+                return 4
+            desk_arg = str(n)
+        if desk_arg:
+            os.environ["VC_DESK"] = desk_arg
+    if not screen:
+        emit(f"DESK: {os.environ.get('VC_DESK', '1')}")
+    os.environ.setdefault("VC_SHOT_FORMAT", "jpg")     # pictures saved as JPEG: faster to save and send
+    # VC_KEEP_POINTER=1 keeps the pointer on the app between steps (games need it), but takes their mouse: off by default
+    os.environ.setdefault("VC_SETTLE_QUIET", "0.1")   # vc-screen/vc-desk: 0.1 s of no change = settled (was 0.25)
+    surface = Surface(screen)
+    on_user_screen = surface.on_user_screen
+    system = SYSTEM
+    for k, v in {
+        "{screen_arg}": (', and "screen":"<name>" when there are several pictures' if screen == "all" else ""),
+        "{extra_actions}": ("" if on_user_screen else '\n {"do":"open","url":"https://..."}     open an address in the desk\'s Firefox'),
+        "{draw_note}": ("" if on_user_screen else "; NOT available here: this is the agent's own desk, the user does not watch it"),
+        "{draw_screen}": (',"screen":"<name>"' if screen == "all" else ""),
+        "{mode_rules}": SHOW_RULES if show else "",
+    }.items():
+        system = system.replace(k, v)
+    sys.path.insert(0, ROOT)
+    from vc import drive_extras as dx
+    ledger = dx.Ledger(ledger_path, max_tries)
+    prof = dx.profile(game, goal, ledger)
+    if prof.name:
+        system += "\n" + prof.rules
+        emit(f"GAME: {prof.name} rules and checks on" + (f"; ledger {ledger_path}" if ledger_path else ""))
+    gstate = {"state": {}, "item": ""}              # what the hands last read; the item (level/map) they are on
+    brain = Brain(model, system)
+    reg = register(surface, goal)
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    log = []                                 # what happened, for a fresh session's summary
+    knowledge = []                           # research answers and plans: kept for the whole drive
+    notes_out = os.environ.get("VC_DRIVE_NOTES")  # optional file: every knowledge entry, in full, as it comes
+
+    class _Knowledge(list):
+        def append(self, item):
+            super().append(item)
+            if notes_out:
+                try:
+                    with open(notes_out, "a") as f:
+                        f.write(f"=== {time.strftime('%H:%M:%S')} {item}\n\n")
+                except OSError:
+                    pass
+    knowledge = _Knowledge()
+    code = 4
+    misses = [0]
+
+    def escalate(why):
+        """Haiku missed twice or gave up: Sonnet carries on from here (Haiku ~0.7 s a turn, Sonnet ~1.2 s)."""
+        nonlocal brain
+        if not auto or brain.model != "haiku":
+            return False
+        emit(f"SWITCH: Sonnet takes over ({why})")
+        brain.close()
+        brain = Brain("sonnet", system)
+        brain.start()
+        return True
+    try:
+        ok, text = surface.look()
+        if not ok:
+            emit(f"STUCK: could not see the {'screen' if on_user_screen else 'desk'}: {text[-300:]}")
+            return 4
+        where = (f"their screen '{surface.screen}'" if surface.screen != "all" else "their screens") if on_user_screen \
+            else "your own agent desk (a separate display with its own Firefox; the user does not watch it)"
+        note = f"GOAL: {goal}\nYou are working on {where}. This is the start: nothing done yet."
+        brain.start()
+        boss = None if show or boss_model in ("none", "off", "") else Boss(boss_model, goal, where)
+        bstate = {"subgoal": "", "seen": 0}             # log index the boss has seen up to
+        if boss:
+            boss.start()
+            boss.review_async(0, "", "", surface.images())
+
+        def since_boss():
+            rows = log[bstate["seen"]:]
+            bstate["seen"] = len(log)
+            return (ledger.summary() + "\n\n" if ledger.items else "") + "\n".join(rows[-30:])
+
+        def apply_boss(d, label="BOSS"):
+            if not d:
+                return ""
+            if d.get("subgoal"):
+                bstate["subgoal"] = str(d["subgoal"])
+            emit(f"{label}: {' '.join(str(d.get('assessment', '')).split())[:160]} | next: "
+                 f"{' '.join(str(d.get('subgoal', '')).split())[:140]}")
+            if d.get("say"):
+                emit(f"SAY: {str(d['say']).strip()}")
+            knowledge.append(f"[boss] {d.get('assessment', '')} Next: {d.get('subgoal', '')} {d.get('tips', '')}"[:700])
+            if notes_out and d.get("tips"):
+                with open(notes_out, "a") as f:
+                    f.write(f"=== {time.strftime('%H:%M:%S')} [boss tips, full] {d.get('tips')}\n\n")
+            return boss_note(d)
+        started = time.time()
+        for n in range(1, steps + 1):
+            if STOP["now"] or (on_user_screen and esc_esc_since(started)):
+                STOP["now"] = True
+                break
+            if on_user_screen and wait_for_him(started):
+                if STOP["now"] or esc_esc_since(started):
+                    continue
+                surface.look()
+                note = ("The user used their own mouse/keyboard (you waited for them): this picture is fresh; things may have "
+                        "moved. Decide again from it.")
+            t0 = time.time()
+            if boss:
+                if boss.fresh and boss.latest:
+                    boss.fresh = False
+                    note = apply_boss(boss.latest) + "\n\n" + note
+                elif n - boss.last_step >= 8 or time.time() - boss.last_at > 40:
+                    boss.review_async(n, since_boss(), bstate["subgoal"], surface.images())
+                if bstate["subgoal"] and "NEXT SUB-GOAL" not in note:
+                    note += f"\n(Current sub-goal from your boss: {bstate['subgoal']})"
+            if brain.turns >= FRESH_AFTER:              # keep turns fast: a new session with the story so far
+                brain.close()
+                brain.start()
+                note = (f"GOAL: {goal}\nYou are working on {where}.\n" +
+                        (("KNOWLEDGE (looked up / planned earlier):\n" + "\n\n".join(knowledge[-6:]) + "\n\n")
+                         if knowledge else "") + (ledger.summary() + "\n\n" if ledger.items else "") +
+                        "You already did (oldest first):\n" +
+                        "\n".join(log[-25:]) + f"\n\nLatest result:\n{note.split(chr(10) + chr(10))[-1]}")
+            ran = {}
+
+            def act_now(acts_early):
+                a2 = [x for x in acts_early if isinstance(x, dict) and
+                      str(x.get("do", "")).lower() not in ("research", "think")]
+                if len(a2) != len([x for x in acts_early if isinstance(x, dict)]):
+                    return                     # research/think: handled after the whole reply
+                if show:
+                    a2 = [x for x in a2 if str(x.get("do", "")).lower() in ("scroll", "wait", "move")]
+                if a2 and on_user_screen and his_input_since(t0):
+                    return                     # the user moved meanwhile: don't act on an old picture
+                _, blocked = prof.filter(a2, gstate["state"])
+                if blocked:
+                    return                     # let the full reply be filtered and explained
+                if a2:
+                    ran["start"] = time.time()
+                    ran["acts"], ran["res"] = a2, surface.act(a2)
+
+            try:
+                d = parse(brain.ask(note, surface.images(), early=act_now))
+            except RuntimeError as e:
+                emit(f"STUCK: Claude failed: {e}")
+                return 4
+            think = (ran.get("start") or time.time()) - t0      # until the clicking started
+            if d is None:
+                note = "Your reply was not ONE JSON object. Reply again with only the JSON object."
+                continue
+            if d.get("say"):
+                emit(f"SAY: {str(d['say']).strip()}")
+            if d.get("draw"):
+                surface.draw(d["draw"])
+                emit(f"DREW: {', '.join(str(m.get('text') or m.get('shape')) for m in d['draw'] if isinstance(m, dict))}")
+            acts = [x for x in (d.get("actions") or []) if isinstance(x, dict)]
+            extra = []                                   # driver lines for the next note
+            st = d.get("state") if isinstance(d.get("state"), dict) else {}
+            before = gstate["state"]
+            if st:
+                for line in prof.after(gstate.get("acts") or [], before, st):
+                    emit(" ".join(line.split())[:200])         # PLACEMENT CHECK / SPEND RULE / map notes: in the log
+                    extra.append(line)
+                it = prof.item(st) or str(st.get("level") or st.get("item") or "")
+                if it and dx._key(it) != dx._key(gstate["item"]):
+                    gstate["item"] = it
+                    w = ledger.check_start(it)
+                    if w:
+                        extra.append(w)
+                gstate["state"] = st
+            rec = d.get("record") if isinstance(d.get("record"), dict) else None
+            if rec and rec.get("item"):
+                line = ledger.record(rec["item"], rec.get("result", ""))
+                if line:
+                    emit(line)
+                    extra.append(line)
+                    log.append(f"{n}. {line}")
+            if acts and not ran.get("acts"):
+                acts, blocked = prof.filter(acts, gstate["state"])
+                for w in blocked:
+                    extra.append("BLOCKED: " + w)
+                    emit("BLOCKED: " + w)
+            gstate["acts"] = acts
+            slow = [x for x in acts if str(x.get("do", "")).lower() in ("research", "think")]
+            if slow and boss:
+                x = slow[0]
+                t1 = time.time()
+                q = str(x.get("question") or x.get("about") or "")[:300]
+                emit(f"ASK BOSS ({x.get('do')}): {q}")
+                bd = boss.ask(n, since_boss(), bstate["subgoal"], surface.images(),
+                              f"they ask you to {x.get('do')}: {q}. Look it up if needed and answer in tips.")
+                emit(f"STEP {n} ({time.time() - t1:.0f}s boss)")
+                log.append(f"{n}. asked the boss: {q[:80]}")
+                note = (apply_boss(bd) if bd else "The boss did not answer; carry on your own way.") + \
+                    "\n\nThe picture is unchanged. Carry on."
+                continue
+            if slow:
+                x = slow[0]
+                t1 = time.time()
+                if str(x.get("do")).lower() == "research":
+                    q = str(x.get("question") or x.get("about") or "")[:300]
+                    emit(f"RESEARCH: {q}")
+                    answer = research(q, goal)
+                    knowledge.append(f"[looked up] {q}\n{answer}")
+                else:
+                    q = str(x.get("about") or x.get("question") or "")[:300]
+                    emit(f"THINK: {q}")
+                    answer = think_hard(q, goal, "\n".join(log[-30:]), "\n\n".join(knowledge[-6:]),
+                                        surface.images())
+                    knowledge.append(f"[plan] {q}\n{answer}")
+                emit(f"STEP {n} ({time.time() - t1:.0f}s {x.get('do')}): " + " ".join(answer.split())[:220])
+                log.append(f"{n}. {x.get('do')}: {q[:80]} -> " + " ".join(answer.split())[:160])
+                note = f"Answer to your {x.get('do')} ({q[:80]}):\n{answer}\n\nThe picture is unchanged. Carry on."
+                continue
+            if show:
+                acts = [x for x in acts if str(x.get("do", "")).lower() in ("scroll", "wait", "move")]
+            if acts and on_user_screen and not ran.get("acts") and his_input_since(t0):
+                log.append(f"{n}. (skipped: the user used their mouse while it was thinking)")
+                note = "The user used their own mouse/keyboard while you were deciding; your actions were NOT done."
+                continue                       # the loop top waits for them, then looks again
+            did = ", ".join(f"{x.get('do')} " + (repr(x.get('text', ''))[:40] if x.get("do") == "type" else
+                                                  str(x.get("keys") or x.get("url") or
+                                                      f"{x.get('x', x.get('x1', ''))},{x.get('y', x.get('y1', ''))}"))
+                            for x in acts) or "nothing"
+            if acts:
+                if ran.get("acts") == acts:              # already done while the reply was still coming
+                    ok, out = ran["res"]
+                else:
+                    ok, out = surface.act(acts)
+                changes = [ln for ln in out.splitlines() if ln.startswith("change")]
+                result = ("\n".join(changes) or "done") if ok else f"FAILED: {out[-500:]}"
+                w = next((x for x in acts if str(x.get("do", "")).lower() == "watch"), None)
+                if w and ok:
+                    name = surface.default_screen() if on_user_screen else "desk"
+                    if name not in surface.pictures:
+                        surface.look()
+                    t_w = time.time()
+                    box = w.get("box") if isinstance(w.get("box"), list) and len(w.get("box")) == 4 else None
+                    why, secs, looks = dx.watch(
+                        lambda: surface.look()[0], lambda: surface.pictures.get(name, ""), w.get("seconds", 30),
+                        box=box, until=str(w.get("until", "change")).lower(),
+                        stop=lambda: STOP["now"] or (on_user_screen and (esc_esc_since(started) or his_input_since(t_w))))
+                    emit(f"WATCH: {secs:.0f}s, {looks} cheap looks, no model calls: {why}")
+                    result += f"\nwatched {secs:.0f}s ({looks} looks): {why}"
+            else:
+                result = "no actions"
+            emit(f"STEP {n} ({think:.1f}s{' (acted while the reply streamed)' if ran.get('acts') else ''} + {time.time() - t0 - think:.1f}s): {str(d.get('see', ''))[:90]} -> {did}")
+            log.append(f"{n}. saw: {str(d.get('see', ''))[:90]} | did: {did} | {result.splitlines()[0][:120]}")
+            if boss and ((d.get("done") and not acts) or d.get("needs_user") or d.get("stuck")):
+                what = ("they say the goal is DONE: " + str(d.get("result") or "") if d.get("done") else
+                        "they want to stop and ask them: " + str(d.get("needs_user")) if d.get("needs_user") else
+                        "they are stuck: " + str(d.get("stuck")))
+                emit(f"CHECK WITH BOSS: {what[:160]}")
+                bd = boss.ask(n, since_boss(), bstate["subgoal"], surface.images(),
+                              what + ". Decide: is that right (verdict done / needs_user / give_up), or should "
+                              "they carry on (verdict continue, with the sub-goal and tips that get them unstuck)?")
+                v = str((bd or {}).get("verdict", "continue")).lower()
+                if bd and v == "done":
+                    emit(f"DONE: {str(bd.get('result') or d.get('result') or 'done').strip()}")
+                    code = 0
+                    break
+                if bd and v == "needs_user":
+                    emit(f"NEEDS_USER: {str(bd.get('question') or d.get('needs_user') or '').strip()}")
+                    code = 3
+                    break
+                if bd and v == "give_up":
+                    emit(f"STUCK: {str(bd.get('assessment') or d.get('stuck') or '').strip()}")
+                    code = 4
+                    break
+                note = (apply_boss(bd) if bd else "Carry on.") + "\n\nNot finished: carry on with the sub-goal."
+                continue
+            if d.get("done") and not acts:
+                emit(f"DONE: {str(d.get('result') or 'done').strip()}")
+                code = 0
+                break
+            if d.get("needs_user"):
+                emit(f"NEEDS_USER: {str(d['needs_user']).strip()}")
+                code = 3
+                break
+            if d.get("stuck"):
+                if escalate("stuck: " + str(d["stuck"])[:60]):
+                    note = (f"GOAL: {goal}\nYou are working on {where}. Done so far (oldest first):\n" + "\n".join(log[-25:])
+                            + f"\n\nThe previous helper gave up with: {d['stuck']}\nTry another way.")
+                    continue
+                emit(f"STUCK: {str(d['stuck']).strip()}")
+                code = 4
+                break
+            if d.get("done"):                 # acted AND said done: check the picture once more
+                note = f"Actions run. Result:\n{result}\n\nYou said done: confirm in this picture (done=true, " \
+                       "no actions) or carry on."
+                continue
+            if not acts:
+                ok, _ = surface.look()
+            misses[0] = misses[0] + 1 if ("NOTHING changed" in result or result.startswith("FAILED")) else 0
+            note = f"Result of your actions:\n{result}" + ("\n\n" + "\n".join(extra) if extra else "")
+            if misses[0] >= 2 and escalate("two misses in a row"):
+                misses[0] = 0
+                note = (f"GOAL: {goal}\nYou are working on {where}. Done so far (oldest first):\n" + "\n".join(log[-25:])
+                        + f"\n\nThe last two actions changed NOTHING (missed). Latest result:\n{result}")
+            if "refused" in result or "may not click" in result or "NOTHING was done" in result:
+                emit(f"STUCK: {result[-300:]}")
+                code = 4
+                break
+        else:
+            emit(f"STUCK: still not done after {steps} steps")
+            code = 4
+    except KeyboardInterrupt:
+        STOP["now"] = True
+    finally:
+        brain.close()
+        try:
+            if boss:
+                boss.close()
+        except NameError:
+            pass
+        if surface.close():
+            emit("CLOSED: the click helper is no longer needed and has exited")
+        try:
+            os.unlink(reg)
+        except OSError:
+            pass
+    if STOP["now"]:
+        emit("STOPPED")
+        return 5
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

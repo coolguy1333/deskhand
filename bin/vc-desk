@@ -16,6 +16,9 @@ agent can browse, download and upload without touching the user's screens, point
   vc-desk do key ctrl+l , type "example.com" , key enter
                                           several actions in one go, separated by " , " (fastest)
   vc-desk run <command...>                start another program on the desk
+  vc-desk game <Steam game name or appid> start one of the user's Steam games ON THIS DESK (not on their screens).
+                                          Works for games whose launch options start with bin/vc-game-wrap;
+                                          the game must not already be running on their screen.
   vc-desk bring                           list the user's windows and Firefox tabs (read only, nothing on their screens moves)
   vc-desk bring <words from its title>    open that page of theirs on YOUR desk (same address) to work on it there,
      or vc-desk bring https://…            (or any address, signed in to that site like their own Firefox)
@@ -85,9 +88,12 @@ def _pick_desk():
 DESK = _pick_desk()
 SFX = "" if DESK == 1 else f"-{DESK}"
 NUM = 76 + DESK
-W, H = 1080, 900                 # the part agents work in, click on and take pictures of
+W, H = 1920, 1080                # the part agents work in, click on and take pictures of (16:9, so games and
+                                 # wide pages fit)
 STRIP = 320                      # below it, a live view of what the agent is doing (commands, SSH, VMs, output),
 FULL_H = H + STRIP               # so the user sees ALL of its work on the desk, not just the browser
+NOSTRIP = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand",
+                       "desk-nostrip" + ("" if DESK == 1 else f"-{DESK}"))   # a game desk is exactly W x H
 ACT_CLASS = "vc-desk-activity"
 DISPLAY = f":{NUM}"
 TITLE = f"Xwayland on :{NUM}"
@@ -120,10 +126,20 @@ def host():
     return m
 
 
+def desk_sink():
+    """the silent audio output every desk program plays into (the user must never hear a desk)."""
+    try:
+        return subprocess.run([os.path.join(HERE, "vc-desk-mute")], capture_output=True, text=True,
+                              timeout=10).stdout.strip() or "vc_desk_silent"
+    except (OSError, subprocess.SubprocessError):
+        return "vc_desk_silent"
+
+
 def desk_env():
     env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "QT_QPA_PLATFORM")}
     env.update(DISPLAY=DISPLAY, GDK_BACKEND="x11", MOZ_ENABLE_WAYLAND="0", QT_QPA_PLATFORM="xcb",
-               XDG_SESSION_TYPE="x11")
+               XDG_SESSION_TYPE="x11", PULSE_SINK=desk_sink(),
+               PULSE_PROP_OVERRIDE=f"application.name=amx-vc-desk-{DESK}")
     return env
 
 
@@ -158,7 +174,7 @@ def ensure():
     subprocess.run(["qdbus6", "org.kde.KWin", f"/Scripting/Script{sid}", "org.kde.kwin.Script.run"],
                    capture_output=True)
     r = subprocess.run(["systemd-run", "--user", "--collect", f"--unit={UNIT}", f"--description=Deskhand agent desk {DESK}",
-                        "Xwayland", DISPLAY, "-geometry", f"{W}x{FULL_H}", "-decorate", "-ac", "-noreset"],
+                        "Xwayland", DISPLAY, "-geometry", f"{W}x{H if os.path.exists(NOSTRIP) else FULL_H}", "-decorate", "-ac", "-noreset"],
                        capture_output=True, text=True)
     if r.returncode:
         die("could not start the desk: " + r.stderr.strip()[-200:])
@@ -269,7 +285,17 @@ class Desk:
         tops = work
         for w, g in tops:
             try:
-                if g.width >= 700 and g.height >= 500:
+                try:
+                    game = "steam_app_" in " ".join(w.get_wm_class() or ())
+                except Exception:  # noqa: BLE001
+                    game = False
+                if game and g.width >= 700:
+                    # one of their Steam games (bin/vc-game-wrap asks for 16:9, 1080x608): keep its shape
+                    # (stretched to another shape a Unity game cuts part of itself off), just put it at the top
+                    gw, gh = min(g.width, W), min(g.height, H)
+                    if (g.x, g.y, g.width, g.height) != (0, 0, gw, gh):
+                        w.configure(x=0, y=0, width=gw, height=gh)
+                elif g.width >= 700 and g.height >= 500:
                     if (g.x, g.y, g.width, g.height) != (0, 0, W, H):
                         w.configure(x=0, y=0, width=W, height=H)
                 elif g.x < 0 or g.y < 0 or g.x + g.width > W or g.y + g.height > H:
@@ -397,6 +423,7 @@ class Desk:
     def settled(self, limit=2.0, quiet=0.25, before=None, first=0.6):
         """Grab every 40 ms (a grab is ~6 ms) until nothing has changed for `quiet` seconds; with `before`
         (a small() picture from before the action), first wait up to `first` seconds for anything to change."""
+        quiet = min(quiet, float(os.environ.get("VC_SETTLE_QUIET") or quiet))   # vc-drive: 0.1 s is enough
         t0 = last_change = time.time()
         prev, moved = None, before is None
         while True:
@@ -442,8 +469,9 @@ class Desk:
             print(f"{path}  close-up of the desk at {x},{y} size {w}x{h} (do not click using this picture's "
                   f"coordinates)")
         else:
-            path = os.path.join(OUT, "desk.png")
-            img.save(path)
+            fmt = os.environ.get("VC_SHOT_FORMAT", "png")      # vc-drive: jpg (~5x faster to save and send)
+            path = os.path.join(OUT, "desk." + ("jpg" if fmt == "jpg" else "png"))
+            img.save(path, "JPEG", 85) if fmt == "jpg" else img.save(path)
             print(f"{path}  the agent desk {W}x{H}{note}")
         try:                                # a copy for the panel's small live view
             img.scaledToWidth(540).save(os.path.join(RUN, f"desk-preview{SFX}.png"))
@@ -617,7 +645,7 @@ def open_url(desk, url, new_tab=False, fresh=True):
         env = desk_env()
         cmd = ["systemd-run", "--user", "--collect", f"--unit={FF_UNIT}",
                f"--description=Deskhand agent desk {DESK} browser", f"--property=PartOf={UNIT}.service"]
-        for k in ("DISPLAY", "GDK_BACKEND", "MOZ_ENABLE_WAYLAND", "XDG_SESSION_TYPE"):
+        for k in ("DISPLAY", "GDK_BACKEND", "MOZ_ENABLE_WAYLAND", "XDG_SESSION_TYPE", "PULSE_SINK", "PULSE_PROP_OVERRIDE"):
             cmd += ["-E", f"{k}={env[k]}"]
         cmd += ["-E", "WAYLAND_DISPLAY=", "-E", "GTK_USE_PORTAL=0", "-E", "GDK_DEBUG=no-portals", "firefox", "--new-instance", "--no-remote", "--profile", PROFILE,
                 "--width", str(W), "--height", str(H)] + ([url] if url else [])
@@ -903,6 +931,83 @@ def show(yes):
     return False
 
 
+def _steam_games():
+    """-> {appid: name} of installed Steam games, and {appid: launch options}."""
+    import glob
+    import vdf
+    home = os.path.expanduser("~")
+    games = {}
+    libs = {f"{home}/.local/share/Steam"}
+    try:                                     # every Steam library folder (not a search of the whole drive)
+        lf = vdf.load(open(f"{home}/.local/share/Steam/steamapps/libraryfolders.vdf"))["libraryfolders"]
+        libs |= {v["path"] for v in lf.values() if isinstance(v, dict) and v.get("path")}
+    except Exception:  # noqa: BLE001
+        pass
+    for m in [m for lib in libs for m in glob.glob(f"{lib}/steamapps/appmanifest_*.acf")]:
+        try:
+            st = vdf.load(open(m, encoding="utf-8", errors="replace"))["AppState"]
+            games[st["appid"]] = st.get("name", "")
+        except Exception:  # noqa: BLE001
+            pass
+    opts = {}
+    for c in glob.glob(f"{home}/.local/share/Steam/userdata/*/config/localconfig.vdf"):
+        try:
+            apps = vdf.load(open(c, encoding="utf-8"))["UserLocalConfigStore"]["Software"]["Valve"]["Steam"]
+            apps = next(v for k, v in apps.items() if k.lower() == "apps")
+            opts.update({k: v.get("LaunchOptions", "") for k, v in apps.items() if isinstance(v, dict)})
+        except Exception:  # noqa: BLE001
+            pass
+    return games, opts
+
+
+def start_game(desk, what, no_shot):
+    """one of their Steam games on this desk. Steam starts it as always; bin/vc-game-wrap (in the game's launch
+    options) sees the flag file and points the game at this desk's display."""
+    if not what:
+        die("game needs a Steam game name or appid")
+    if desk.root.get_geometry().height != H:
+        # full screen, a game takes the whole display: without the activity strip it is exactly 1920x1080 (16:9 like
+        # their monitor), so it lays itself out right. Restart this desk that way, then start the game.
+        for u in (VIEW_UNIT, ACT_UNIT, VNC_UNIT, FF_UNIT, UNIT):
+            subprocess.run(["systemctl", "--user", "stop", f"{u}.service"], capture_output=True)
+        open(NOSTRIP, "w").close()
+        time.sleep(1)
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    games, opts = _steam_games()
+    if what.isdigit():
+        appid = what
+    else:
+        w = what.lower()
+        hits = [a for a, n in games.items() if w in n.lower()] or \
+               [a for a, n in games.items() if all(x in n.lower() for x in w.split())]
+        if not hits:
+            die(f"no installed Steam game matches {what!r}")
+        appid = min(hits, key=lambda a: len(games[a]))
+    name = games.get(appid, appid)
+    if "vc-game-wrap" not in opts.get(appid, ""):
+        die(f"{name} can't be started on a desk yet: its Steam launch options need bin/vc-game-wrap first "
+            f"(ask them before changing them)")
+    r = subprocess.run(["pgrep", "-f", f"AppId={appid}"], capture_output=True, text=True)
+    if r.stdout.strip():
+        die(f"{name} is already running (probably on their screen); it can only run once")
+    with open(os.path.join(RUN, f"game-desk-{appid}"), "w") as f:
+        f.write(str(DESK))
+    subprocess.Popen(["steam", f"steam://rungameid/{appid}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    print(f"starting {name} on desk {DESK}: games take a while to load")
+    end = time.time() + 120
+    while time.time() < end:
+        time.sleep(2)
+        tops = [desk.title(w)[0] or "" for w, _ in desk.tops() if not desk.is_strip(w)]
+        if any(name.lower()[:6] in t.lower() or "steam_app" in t.lower() for t in tops) or \
+                not os.path.exists(os.path.join(RUN, f"game-desk-{appid}")) and len(tops) > 1:
+            break
+    desk.raise_match(f"steam_app_{appid}")          # in front of the desk's browser
+    print("ok: " + ", ".join(desk.title(w)[0] or "?" for w, _ in desk.tops() if not desk.is_strip(w)))
+    if not no_shot:
+        desk.save(desk.settled(3.0), note="  (after starting the game)")
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0] in ("-h", "--help", "help"):
@@ -945,6 +1050,10 @@ def main():
         except OSError:
             pass
         hand_back_signins()
+        try:
+            os.unlink(NOSTRIP)                 # the next start is a normal desk again
+        except OSError:
+            pass
         print("ok")
         return
     if cmd == "return-later":                # (internal) started by `return`
@@ -983,6 +1092,8 @@ def main():
         print("ok")
         if not no_shot:
             desk.save(desk.settled(3.0), note="  (after starting it)")
+    elif cmd == "game":
+        start_game(desk, " ".join(a), no_shot)
     elif cmd == "windows":
         for w, g in desk.tops():
             if not desk.is_strip(w):
@@ -1057,5 +1168,50 @@ def main():
         die(f"unknown command {cmd}; run vc-desk help")
 
 
+def serve(reset=None):
+    """--serve: stay running for vc-drive, so each action skips Python start-up, imports and connecting
+    (~0.2 s). One JSON line in: {"argv": [...]} -> one JSON line out: {"code": n, "out": "..."}. {"bye": true} (the
+    drive says it is done and no longer needs this), end of input (the drive is gone) or VC_SERVE_IDLE seconds
+    (default 120) with no request: exit. Output of anything it starts goes to /dev/null, never into the replies."""
+    import contextlib
+    import io
+    import json as _json
+    import select
+    proto = os.fdopen(os.dup(1), "w", buffering=1)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 1)
+    os.dup2(devnull, 2)
+    idle = float(os.environ.get("VC_SERVE_IDLE") or 120)
+    while True:
+        r, _, _ = select.select([sys.stdin], [], [], idle)
+        if not r:
+            break
+        line = sys.stdin.readline()
+        if not line:
+            break
+        try:
+            req = _json.loads(line)
+        except ValueError:
+            continue
+        if req.get("bye"):
+            proto.write(_json.dumps({"bye": True}) + "\n")
+            break
+        buf, code = io.StringIO(), 0
+        sys.argv = [sys.argv[0]] + [str(x) for x in req.get("argv", [])]
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                main()
+            except SystemExit as e:
+                code = e.code if isinstance(e.code, int) else (1 if e.code else 0)
+                if e.code and not isinstance(e.code, int):
+                    print(e.code)
+            except Exception as e:  # noqa: BLE001
+                code = 1
+                print(f"error: {type(e).__name__}: {e}")
+        if reset:
+            reset()
+        proto.write(_json.dumps({"code": code, "out": buf.getvalue()}) + "\n")
+
+
 if __name__ == "__main__":
-    main()
+    serve() if sys.argv[1:2] == ["--serve"] else main()
