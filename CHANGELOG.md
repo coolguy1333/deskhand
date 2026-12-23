@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.0](https://github.com/coolguy1333/deskhand/compare/v1.2.0...v1.3.0) (2026-12-23)
+
+
+### Features
+
+* fast screen tasks, game desks, OBS streaming and jobs that come back later ([df49580](https://github.com/coolguy1333/deskhand/commit/df49580a83fc285125f6ff3917838a971cf1c16e))
+* fast screen tasks, game desks, OBS streaming and jobs that come back later ([05b85df](https://github.com/coolguy1333/deskhand/commit/05b85df6a5911adc9b6d0fbb116f5f70bd1cb8ff))
+
 ## [1.2.0](https://github.com/coolguy1333/deskhand/compare/v1.1.0...v1.2.0) (2026-12-22)
 
 

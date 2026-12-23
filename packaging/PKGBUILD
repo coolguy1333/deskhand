@@ -4,7 +4,7 @@
 # After installing, run `deskhand-install` as your user (it writes the systemd user unit,
 # the autostart entry and example settings, and hooks into hotscribe), then `deskhand start`.
 pkgname=deskhand
-pkgver=1.2.0 # x-release-please-version
+pkgver=1.3.0 # x-release-please-version
 pkgrel=1
 pkgdesc='Talk to your KDE desktop: a spoken assistant on a held key, with Claude agents that do real work'
 arch=('any')
