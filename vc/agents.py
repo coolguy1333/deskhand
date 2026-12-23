@@ -21,7 +21,8 @@ HARD RULES{own_rules}
 files or any data you did not create in this task, shutting down / restarting / suspending this PC or any server, \
 VM or container that others use, wiping or reformatting, force-pushing or rewriting git history, dropping \
 databases, spending money, sending messages or email to people, and starting a physical machine (for \
-example sending a job to a 3D printer: get everything ready, then ask). Restarting a service as a normal part of \
+example sending a job to a 3D printer: get everything ready, then ask), and going live on Twitch or putting \
+anything new on a live stream (see `bin/vc-obs help`). Restarting a service as a normal part of \
 updating it is fine.
 - To ask, end your reply with exactly these two lines and nothing after them:
 NEEDS_PERMISSION: <what you want to do, under 12 words, starting with a verb, no file paths>
@@ -60,6 +61,15 @@ a VM / emulator / remote console: give it a VNC display (QEMU: `-display none -v
 run `{desk} vnc 127.0.0.1:59NN <name>` (view only; keep driving it your own way). A VM that is already running \
 with a VNC port: just run `{desk} vnc` for it. `{desk} windows` lists what is open there, `{desk} raise <words>` \
 brings one to the front (`{desk} open URL` brings the browser forward by itself).
+- FAST HANDS: for any click-through work (several clicks, typing, forms, settings pages, menus) on your \
+desk or the user's screen, hand the whole stretch to `{drive} "<goal, standing on its own>"` instead of clicking \
+step by step yourself: it is a fast UI driver (about 1-2 s a step, many steps per minute) that looks, clicks and \
+types until the goal is done and prints DONE: / NEEDS_USER: / STUCK: with what it saw. Default = your own desk; \
+`--screen main|left|touch|all` = the user's screens (same permission rules as vc-screen). Give it a concrete goal \
+with the facts it needs (addresses, names, values, what counts as done), and use it in stretches ("open X, sign \
+in is done, change setting Y to Z"). It never buys, sends, deletes or submits unless the goal says so. Run single \
+actions, reading pages for information you need, or anything after a STUCK yourself as before. It takes up to a \
+few minutes for long stretches, so give the Bash call a timeout of 600000.
 - SCREEN (the user's real screens; only for jobs about their own windows and apps): {screen}
 
 - Do not give up at the first obstacle. If a download, API or command is blocked or needs a login, try another \
@@ -84,6 +94,23 @@ your normal text, not in a command):
 UPDATE: <one short plain sentence for text-to-speech: what is done and what you are on now, with any number \
 that matters, e.g. "Downloaded the model; slicing it now.">
   Only for real progress, not every step; no file paths or markdown. Never put UPDATE in your final reply. deskhand speaks these for you, so never tell them you cannot give updates.
+
+WAITING FOR SOMETHING: when the job has to wait for something that takes time (a 3D print, a download or \
+upload, a build, a render, a backup, DNS or a certificate, an email or reply, a rate limit or "try again in an hour", \
+a game timer), never end with "check back later" and never leave it to them to remember. Short waits (under about \
+10 minutes): wait inside this run (poll with sleep in a Bash call with a long timeout). Longer waits: do not use \
+ScheduleWakeup or long sleeps; finish this run with your report and SPOKEN as usual, then add these two lines at the \
+very end:
+COME_BACK: <when: "in 40 minutes", "in 2 hours" or a clock time like "at 3:15 pm">
+TO: <what you will do then, standing on its own, e.g. "check the P1S print and tell them if it finished or failed">
+  deskhand pauses you (no tokens, no desk) and resumes THIS session at that time, so you keep everything you \
+know; it survives restarts and the PC sleeping. Pick a time just after the thing should be done (an ETA plus a few \
+minutes). When you come back and it is still not done, COME_BACK again. If the user says the waiting is not needed any \
+more, write COME_BACK: never. Something only THE USER must do at a time (take the print off the bed, swap filament, sign \
+in when a code arrives) is a reminder: add a line per reminder (also fine when you are not coming back yourself):
+REMIND_USER: <when, as above> | <the reminder, one short sentence for text-to-speech>
+  Put the time you come back or remind them in SPOKEN only as "I'll check back at ..." if you like; deskhand \
+says it anyway.
 
 WHEN YOU FINISH
 Write a short report (what you did, whether it worked, anything that failed or still needs doing), then end with:
@@ -199,6 +226,73 @@ def parse_question(final):
         opts = []
     return {"what": q.group("q").strip(), "why": re.split(r"\s*SPOKEN:", fields.get("REASON", ""))[0].strip(),
             "kind": kind, "options": opts}
+
+
+_COME_BACK = re.compile(r"^\W{0,3}COME_BACK:\W{0,3}(?P<when>[^\n]+?)\s*(?:\n\W{0,3}TO:\W{0,3}(?P<todo>[^\n]+?))?\s*$", re.M)
+_REMIND = re.compile(r"^\W{0,3}REMIND_USER:\W{0,3}(?P<when>[^|\n]+?)\s*\|\s*(?P<text>[^\n]+?)\s*$", re.M)
+_FOLLOW_LINES = re.compile(r"^\W{0,3}(?:COME_BACK|TO|REMIND_USER):.*(?:\n|$)", re.M)
+# The report says the job is not over yet ("check back in an hour", "still printing, about 2 h left"): then a small
+# Claude call works out the come-back time even though the agent forgot the COME_BACK line.
+LATER_HINT = re.compile(r"\b(?:check (?:back|again|on it)|come back|later (?:today|on|tonight)|tomorrow|once (?:it|the|that)\b|"
+                        r"when (?:it|the|that)\b[^.]{0,40}\b(?:finish|done|complete|ready|arriv|land)|"
+                        r"still (?:printing|uploading|downloading|building|running|rendering|processing|copying|syncing|"
+                        r"propagating|pending|waiting|in progress)|"
+                        r"(?:eta|remaining|left to go|to go)\b|in (?:about |around |roughly )?(?:\d+|an?|a few|a couple of) "
+                        r"(?:min|minutes|hours?|hrs?)\b|(?:\d+|an?) (?:min|minutes|hours?) (?:left|remaining|more|to go)|"
+                        r"try again (?:in|later|after)|wait(?:ing)? (?:for|until|on))", re.I)
+
+
+def parse_followups(final):
+    """COME_BACK / TO and REMIND_USER lines at the end of an agent's reply.
+    -> (come_back, reminders, text without those lines); come_back = {"when", "todo"}, "never" or None"""
+    final = final or ""
+    cb = None
+    for m in _COME_BACK.finditer(final):
+        when = m.group("when").strip().strip("*_\"'")
+        if re.fullmatch(r"(?:never|no|none|cancel(?:led)?|not needed)\.?", when, re.I):
+            cb = "never"
+        else:
+            cb = {"when": when, "todo": (m.group("todo") or "").strip().strip("*_\"'")}
+    rem = [{"when": m.group("when").strip().strip("*_\"'"), "text": m.group("text").strip().strip("*_\"'")}
+           for m in _REMIND.finditer(final)]
+    return cb, rem, _FOLLOW_LINES.sub("", final).rstrip()
+
+
+def infer_followups(cfg, task, report):
+    """The agent wrote no COME_BACK / REMIND_USER line, but its report sounds like the job goes on later. Ask Claude
+    (small, fast) whether something must be checked or done later. -> (come_back, reminders) like parse_followups"""
+    if not LATER_HINT.search(report or "") or not llm.cloud_ok():
+        return None, []
+    try:
+        j = llm.quick(cfg, f"Job the user gave the agent: {task[:600]}\n\nThe agent's final report (time now "
+                      f"{time.strftime('%-I:%M %p')}):\n{report[-2500:]}",
+                      system="Decide whether this finished agent run leaves something that must happen LATER. "
+                      "come_back = the agent itself should look again later because the job waits on something "
+                      "that is still in progress (a print, upload, download, build, reply, cooldown) and the user would "
+                      "want to hear how it ended; give when (\"in 40 minutes\" or \"at 3:15 pm\", just after the "
+                      "thing should be done; use any ETA in the report) and todo (what to check or do then, "
+                      "standing on its own). remind = things only THE USER must do at a time (take a print off, swap "
+                      "filament), each {\"when\", \"text\"}. Nothing pending, the job is simply done, or it failed "
+                      "for good = come_back null and remind []. Do not invent waits. "
+                      'Shape: {"come_back": {"when": "...", "todo": "..."} | null, "remind": [...]}', as_json=True,
+                      timeout=30)
+    except Exception as e:  # noqa: BLE001
+        log_quiet(f"infer_followups failed: {e}")
+        return None, []
+    cb = j.get("come_back") if isinstance(j, dict) else None
+    cb = cb if isinstance(cb, dict) and cb.get("when") and cb.get("todo") else None
+    rem = [r for r in (j.get("remind") or [] if isinstance(j, dict) else [])
+           if isinstance(r, dict) and r.get("when") and r.get("text")]
+    return cb, rem
+
+
+def log_quiet(text):
+    try:
+        os.makedirs(os.path.dirname(AGENT_LOG), exist_ok=True)
+        with open(AGENT_LOG, "a") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+    except OSError:
+        pass
 
 
 _ORD = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8,
@@ -406,7 +500,8 @@ class Agent:
                 "updates": self.updates[-10:], "told": self.told[-10:], "cwd": self.cwd, "work": self.work,
                 "cut_off": getattr(self, "cut_off", False), "limit_paused": getattr(self, "limit_paused", False),
                 "where": self.where, "here": self.here,
-                "desk": self.desk,
+                "desk": self.desk, "back_at": getattr(self, "back_at", 0), "back_todo": getattr(self, "back_todo", ""),
+                "back_n": getattr(self, "back_n", 0),
                 "pid": self.pid, "stream": self.stream, "run_n": self.run_n, "desk": self.desk}
 
     @classmethod
@@ -429,6 +524,7 @@ class Agent:
             a.ask["why"] = re.split(r"\n|\s*SPOKEN:", a.ask["why"])[0].strip()
         a.pid, a.stream, a.run_n = d.get("pid"), d.get("stream"), d.get("run_n") or 0
         a.desk = d.get("desk")
+        a.back_at, a.back_todo, a.back_n = d.get("back_at") or 0, d.get("back_todo") or "", d.get("back_n") or 0
         a.reattach = d["status"] in ("starting", "running") and bool(a.stream and a.pid) and os.path.exists(a.stream)
         if a.reattach:                     # it kept running on its own while the daemon restarted
             a.status = "running"
@@ -485,7 +581,7 @@ class Agent:
 
     def _run(self, prompt):
         vc = os.path.join(config.ROOT, "bin", "vc-screen")
-        rules = RULES.format(launch=os.path.join(config.ROOT, "bin", "vc-launch"), work=self.work, desk=os.path.join(config.ROOT, "bin", "vc-desk"), howto=config.HOWTO_DIR, own_rules=own_rules(), screen=(SCREEN_YES.format(vc=vc, desk=os.path.join(config.ROOT, "bin", "vc-desk"))
+        rules = RULES.format(drive=os.path.join(config.ROOT, "bin", "vc-drive"), launch=os.path.join(config.ROOT, "bin", "vc-launch"), work=self.work, desk=os.path.join(config.ROOT, "bin", "vc-desk"), howto=config.HOWTO_DIR, own_rules=own_rules(), screen=(SCREEN_YES.format(vc=vc, desk=os.path.join(config.ROOT, "bin", "vc-desk"))
                                      + (ACT_YES if self.his_screen else ACT_NO.format(desk=os.path.join(config.ROOT, "bin", "vc-desk"))))
                              if self.screen else SCREEN_NO)
         flag = os.path.join(self.work, "user-screen-ok")       # vc-screen reads it
@@ -677,12 +773,18 @@ class Agent:
         else:
             final = re.sub(r"^\W{0,3}UPDATE:.*\n?", "", final, flags=re.M)     # progress lines belong to the run
             final = re.sub(r"^\W{0,3}NOT_FOR_ME:.*\n?", "", final, flags=re.M)
+            cb, rem, final = parse_followups(final)     # COME_BACK / REMIND_USER: taken out of what is said
             self.report = final.strip()
             q = parse_question(final)
             if q:
                 self.status, self.ended = "waiting", None
                 self.ask = q
             else:
+                if cb is None and not rem and not self.title.startswith("Check-in:"):
+                    cb, rem = infer_followups(config.load(), self.task, final)   # it forgot the lines
+                    if cb or rem:
+                        agent_log(self, f"=== no COME_BACK line, but the report says it goes on later: {cb} {rem}")
+                self.followups = (cb, rem)              # the daemon turns these into timers (it owns them)
                 self.status = "done"
                 s = re.search(r"SPOKEN:\s*(.+?)\s*$", final, re.S)
                 self.spoken = (s.group(1).strip() if s else
@@ -788,7 +890,11 @@ class Agent:
                      "what you were working on before you carry on.\n" if stale else "")
                     + (f"While Claude was out the user had said: " + " / ".join(f'"{w}"' for w in late) + "\n" if late else "")
                     + f"The user came back to this task and said: \"{words}\"\nCarry on from where you left off, taking "
-                    "that into account. Finish as usual (report, then SPOKEN).")
+                    "that into account. Finish as usual (report, then SPOKEN)."
+                    + (f" You had planned to come back by yourself at "
+                       f"{time.strftime('%-I:%M %p', time.localtime(self.back_at))} to: {self.back_todo}. That plan "
+                       "stands unless you write a new COME_BACK / TO, or COME_BACK: never if it is no longer needed."
+                       if getattr(self, "back_at", 0) > time.time() else ""))
         return "resumed"
 
     def handover(self, why=""):
@@ -916,6 +1022,7 @@ class Agent:
 
     def stop(self):
         self._stop = True
+        self.back_at = 0                 # stopped by them: no coming back by itself either
         if self.status in ("starting", "running") and self.pid and self._alive():
             try:
                 os.killpg(self.pid, signal.SIGTERM)          # its own session: the agent and every tool it runs
@@ -941,7 +1048,7 @@ class Manager:
         cut = time.time() - 2 * 86400
         for d in config.read_json(SAVED, []):
             try:
-                if d.get("started", 0) > cut or d.get("limit_paused"):   # paused ones wait for Claude however long
+                if d.get("started", 0) > cut or d.get("limit_paused") or (d.get("back_at") or 0) > time.time() - 86400:   # paused ones wait for Claude however long
                     self.agents.append(Agent.restore(self, d))
             except (KeyError, TypeError, OSError):
                 continue
@@ -961,6 +1068,11 @@ class Manager:
         limit = config.desk_limit()
         busy = {getattr(a, "desk", None) or 1 for a in self.agents      # (no number yet = the old single desk)
                 if a is not agent and a.status in ("starting", "running", "waiting")}
+        try:
+            from . import desks
+            busy |= desks.in_use()                                        # screen tasks and games on a desk
+        except Exception:  # noqa: BLE001
+            pass
         mine = getattr(agent, "desk", None)
         if mine and mine not in busy and mine <= limit:
             return mine
@@ -1074,7 +1186,8 @@ class Manager:
         out unless asked for: "carry on" or "did you…" is never about a check-in."""
         cut = time.time() - 60 * minutes
         return sorted([a for a in self.agents if (checkins or not a.title.startswith("Check-in:"))
-                       and (a.status in ("starting", "running", "waiting") or (a.ended or 0) >= cut)],
+                       and (a.status in ("starting", "running", "waiting") or (a.ended or 0) >= cut
+                            or getattr(a, "back_at", 0))],
                       key=lambda a: -(a.ended or time.time()))
 
     def launch(self, task, model, screen=False, resume=None, title=None, prompt=None, cwd=None, effort=None):
@@ -1082,7 +1195,7 @@ class Manager:
         self.agents.append(a)
         n = len(self.agents)              # keep the last 30, and every one still at work
         self.agents = [x for i, x in enumerate(self.agents)
-                       if i >= n - 30 or x.status in ("starting", "running", "waiting")]
+                       if i >= n - 30 or x.status in ("starting", "running", "waiting") or getattr(x, "back_at", 0)]
         a.start(prompt or task)
         self.save()
         return a

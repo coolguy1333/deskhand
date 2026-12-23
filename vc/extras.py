@@ -134,8 +134,8 @@ def _shots(names):
 
 LOOK_SYSTEM = """You are the eyes of the user's desktop voice assistant. You are given pictures of their screens: \
 'left' is the side monitor, 'main' is the big monitor, 'touch' is a small touchscreen (if there is one). Read \
-the picture files with the Read tool, then answer their question about what is on them. If small text matters and \
-is hard to read, you may run `{vc} shot <screen> --box X Y W H` (picture pixels) for a sharp close-up and Read it.
+the pictures, then answer their question about what is on them. If small text is too small to read, say so instead \
+of guessing.
 Your answer is read aloud. Format it EXACTLY as:
 SPOKEN: <the answer in one to three short plain sentences, with the actual words, names and numbers they need>
 DETAIL: <anything longer: the full text of an error, a list, steps. Plain text.>"""
@@ -146,7 +146,7 @@ SPOKEN: <the answer in one to three short plain sentences, with the actual words
 DETAIL: <anything longer: the full text of an error, a list, steps. Plain text.>"""
 
 CLICK_SYSTEM = """You find things on screenshots. You are given pictures of the user's screens ('left' vertical \
-monitor, 'main' big monitor, 'touch' small touchscreen strip). Read the picture files with the Read tool, find \
+monitor, 'main' big monitor, 'touch' small touchscreen strip). Find \
 what they want to click, and reply with ONE JSON object and nothing else:
 {"found": true, "screen": "<left|main|touch>", "x": <pixel in that picture>, "y": <pixel>, "label": "<what it is, 2-5 words>"}
 x,y is the centre of the thing in that screen's own picture. If it is not visible anywhere reply
@@ -163,10 +163,8 @@ def screen_look(app, question="", screen="", **_):
                     else "I couldn't take a picture of the screen", paths)
     try:
         files = "\n".join(f"- {n}: {p}" for n, p in paths.items())
-        text, _sid, err = llm.claude(
-            f"Screen pictures:\n{files}\n\n{app.background()}Their question: {question or 'What is on my screen?'}",
-            model=app.cfg["screen_model"], system=LOOK_SYSTEM.format(vc=VC_SCREEN), tools="Read,Bash",
-            allowed=f"Read Bash({VC_SCREEN}:*)", timeout=120, cwd=folder, name="Voice: screen look")
+        text, err = llm.see(f"{app.background()}Their question: {question or 'What is on my screen?'}", paths,
+                            system=LOOK_SYSTEM, model=app.cfg["screen_model"], timeout=90)
         if err and not llm.cloud_ok() and llm.local_ready(app.cfg):
             # Claude is out: the local model can read screens too (pictures in the order listed)
             try:
@@ -198,9 +196,8 @@ def screen_click(app, target="", screen="", button="left", **_):
                     else "I couldn't take a picture of the screen", paths)
     try:
         files = "\n".join(f"- {n}: {p}" for n, p in paths.items())
-        text, _sid, err = llm.claude(f"Screen pictures:\n{files}\n\nHe wants to click: {target}",
-                                     model=app.cfg["screen_model"], system=CLICK_SYSTEM, tools="Read",
-                                     allowed="Read", timeout=90, cwd=folder, name="Voice: screen click")
+        text, err = llm.see(f"The user wants to click: {target}", paths, system=CLICK_SYSTEM,
+                            model=app.cfg["screen_model"], timeout=60)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if err and not llm.cloud_ok():
@@ -225,6 +222,129 @@ def screen_click(app, target="", screen="", button="left", **_):
     if r.returncode:
         return fail("The click didn't work", (r.stderr or r.stdout).strip()[-200:])
     return ok(f"Clicked {d.get('label') or target}", f"{d['screen']} screen at {d['x']},{d['y']}")
+
+
+VC_DRIVE = os.path.join(config.ROOT, "bin", "vc-drive")
+DRIVE_LOG = os.path.join(config.STATE_DIR, "logs", "drive.log")
+
+
+def _drive(app, args, label, on_user_screen=True, watch=False):
+    """Run vc-drive in the background: its SAY lines and its ending are spoken. On their screen (on_user_screen=True): one at a
+    time, Escape twice stops it. On an agent desk (on_user_screen=False, ): several at once, each on a free desk, never
+    in their way; watch=True puts that desk on their screen."""
+    import threading
+    if not hasattr(app, "desk_drives"):
+        app.desk_drives = {}                     # pid -> {"desk", "goal", "started"}
+
+    def go():
+        t0 = time.time()
+        end = ""
+        try:
+            with open(DRIVE_LOG, "a") as lf:
+                lf.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} === {label}: {' '.join(args)}\n")
+                p = subprocess.Popen([VC_DRIVE] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                     stdin=subprocess.DEVNULL, start_new_session=True)
+                if on_user_screen:
+                    app.drive_proc = p
+                else:
+                    app.desk_drives[p.pid] = {"desk": None, "goal": args[-1][:120], "started": time.time()}
+                for line in p.stdout:
+                    line = line.rstrip()
+                    lf.write(f"{time.strftime('%H:%M:%S')} {line}\n")
+                    lf.flush()
+                    key, _, rest = line.partition(": ")
+                    if key == "DESK" and not on_user_screen:
+                        app.desk_drives.get(p.pid, {})["desk"] = rest.strip()
+                        if watch:
+                            subprocess.Popen([os.path.join(config.ROOT, "bin", "vc-desk"), "show"],
+                                             env=dict(os.environ, VC_DESK=rest.strip()), stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL, start_new_session=True)
+                    elif key == "SAY":
+                        app.say(rest)
+                    elif key in ("DONE", "NEEDS_USER", "STUCK"):
+                        end = line
+                        app.last_detail = rest
+                        if key == "DONE":
+                            app.say(rest)
+                        elif key == "NEEDS_USER":
+                            app.say(rest if rest.rstrip().endswith("?") else f"I need you for this: {rest}")
+                        else:
+                            app.say(f"I got stuck: {rest}")
+                p.wait()
+                lf.write(f"{time.strftime('%H:%M:%S')} --- ended after {time.time() - t0:.1f} s {end[:20]}\n")
+        except Exception as e:  # noqa: BLE001
+            app.say("The screen task failed.")
+            try:
+                with open(DRIVE_LOG, "a") as lf:
+                    lf.write(f"failed: {type(e).__name__}: {e}\n")
+            except OSError:
+                pass
+        finally:
+            if on_user_screen:
+                app.drive_proc = None
+            else:
+                app.desk_drives.pop(getattr(locals().get("p"), "pid", None), None)
+
+    threading.Thread(target=go, daemon=True).start()
+
+
+def _drive_screen(screen, text):
+    names = which_screens(screen, text)
+    return names[0] if len(names) == 1 else "all"
+
+
+@tool("screen_do", "Click-and-type work done by fast hands (about 1-2 s a step) with a smart supervisor that can "
+      "look things up: fill in a form, change a setting, work through a website or web app, play a browser game, "
+      "a few dialogs. where=screen: on THEIR screen in what is already open there (it borrows their mouse; pauses when "
+      "the user uses it). where=desk: on a free agent desk of its own (own browser, own mouse, never in their way; several "
+      "can run at once). For files, the terminal, servers or investigating, use agent instead.",
+      task="what to do, standing on its own (for a desk: include the web address or app if known)",
+      where="screen | desk", screen="left | main | touch | all (only for where=screen, if the user said)",
+      watch="yes if the user wants to watch a desk task on their screen")
+def screen_do(app, task="", screen="", where="", watch="", **_):
+    if not task:
+        return fail("What should I do on the screen?")
+    desk = str(where or "").lower() in ("desk", "background", "agent desk", "own desk")
+    if desk:
+        _drive(app, ["--desk", "auto", "--steps", "400", task], "screen_do desk", on_user_screen=False,
+               watch=str(watch).lower() in ("yes", "true", "1"))
+        return {"ok": True, "say": "On it, on a desk of its own.", "silent": False}
+    if getattr(app, "drive_proc", None) is not None:
+        return fail("I'm still busy on your screen. Press Escape twice to stop that first.")
+    _drive(app, ["--screen", _drive_screen(screen, task), task], "screen_do")
+    return {"ok": True, "say": "", "silent": True}
+
+
+@tool("screen_stop", "Stop screen tasks (the fast click-and-type ones), on their screen and/or on the agent desks.",
+      which="screen | desks | all")
+def screen_stop(app, which="all", **_):
+    w = str(which or "all").lower()
+    n = 0
+    if w in ("screen", "all") and getattr(app, "drive_proc", None) is not None:
+        try:
+            app.drive_proc.terminate()
+            n += 1
+        except OSError:
+            pass
+    if w in ("desks", "desk", "all"):
+        for pid in list(getattr(app, "desk_drives", {}) or {}):
+            try:
+                os.kill(pid, 15)
+                n += 1
+            except OSError:
+                pass
+    return ok(f"Stopped {n}." if n else "No screen tasks are running.") if n else fail("No screen tasks are running")
+
+
+@tool("screen_show", "SHOW them something on their screen without touching anything: circle or point at where a "
+      "button, setting or piece of text is, or mark the steps to do something ('show me where the export button "
+      "is', 'how do I turn on dark mode here', 'point at the error'). Draws circles/arrows with labels that fade.",
+      question="what to show, in their words", screen="left | main | touch | all (leave out if the user did not say)")
+def screen_show(app, question="", screen="", **_):
+    if not question:
+        return fail("What should I show you?")
+    _drive(app, ["--show", "--screen", _drive_screen(screen, question), "--steps", "6", question], "screen_show")
+    return {"ok": True, "say": "", "silent": True}
 
 
 @tool("pointer", "Mouse actions that need no looking: click where the pointer is, scroll, or move it to a screen.",

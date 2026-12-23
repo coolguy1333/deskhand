@@ -857,6 +857,10 @@ def launch_game(app, name="", **_):
 
 @tool("obs_record", "Start or stop an OBS recording.", action="start | stop")
 def obs_record(app, action="start", **_):
+    from . import obs                      # through OBS's WebSocket when it is open (no more closing OBS)
+    res = obs.record(action)
+    if res:
+        return res
     running = run(["pgrep", "-x", "obs"]).returncode == 0
     if action == "start":
         if running:
@@ -972,6 +976,18 @@ def parse_duration(text):
     return int(total) or None
 
 
+def when_seconds(text):
+    """'in 40 minutes', '2 hours', 'at 3:15 pm', '15:10' -> (seconds from now, spoken clock time) or (None, None)."""
+    t = (text or "").strip().lower()
+    if re.search(r"\d[:.]\d\d|\b(?:am|pm|a\.m\.?|p\.m\.?|o'?clock|noon|midnight)\b|^\s*at\b", t) and not \
+            re.search(r"\b(?:min|mins|minutes|hours?|hrs?|seconds?)\b", t):
+        return parse_clock(t)
+    sec = parse_duration(re.sub(r"^\s*(?:in|after|about|around|roughly|another)\s+", "", t))
+    if not sec:
+        return None, None
+    return sec, time.strftime("%-I:%M %p", time.localtime(time.time() + sec)).replace("AM", "a.m.").replace("PM", "p.m.")
+
+
 def spoken_duration(sec):
     sec = int(round(sec))
     h, m, s = sec // 3600, sec % 3600 // 60, sec % 60
@@ -1028,6 +1044,35 @@ def alarm(app, at="", label="", **_):
     tid = app.add_timer(sec, label, kind="alarm", at=nice)
     day = "" if sec < 20 * 3600 and time.localtime(time.time() + sec).tm_mday == time.localtime().tm_mday else " tomorrow"
     return ok(f"{'Reminder' if label else 'Alarm'} set for {nice}{day}", undo=lambda: app.cancel_timer(tid))
+
+
+@tool("later", "Do something LATER by itself, at a clock time or after a while: 'at 3:15 restart all my agents', "
+      "'in 20 minutes turn the music down', 'at 7 tell the website agent to carry on'. Then it runs exactly as if the user had "
+      "said it. (A plain reminder to HIM is alarm/timer, not this.)",
+      request="what to do then, written so it stands on its own", at="clock time, if the user gave one",
+      after="how long from now, if the user gave that instead")
+def later(app, request="", at="", after="", **_):
+    if not request:
+        return fail("What should I do then?")
+    if at:
+        sec, nice = parse_clock(at)
+    else:
+        sec = parse_duration(after)
+        nice = time.strftime("%-I:%M %p", time.localtime(time.time() + (sec or 0))).replace("AM", "a.m.").replace("PM", "p.m.")
+    if not sec:
+        return fail("When should I do that?")
+    tid = app.add_timer(sec, request, kind="do", at=nice, request=request)
+    day = "" if time.localtime(time.time() + sec).tm_mday == time.localtime().tm_mday else " tomorrow"
+    return ok(f"Okay, at {nice}{day} I'll {request[:1].lower() + request[1:].rstrip('.')}.",
+              undo=lambda: app.cancel_timer(tid))
+
+
+@tool("ignore", "Do nothing and say nothing: for words that were not meant for you (the start of a dictation the user "
+      "meant to type somewhere else, talking to someone in the room or on a call, a stray fragment) and for a plain "
+      "acknowledgment ('okay', 'thanks', 'sounds good', 'amen') of something you or an agent just said that needs "
+      "no answer.", why="a few words: why nothing is done")
+def ignore(app, why="", **_):
+    return {"ok": True, "say": "", "silent": True, "detail": f"Not acted on: {why}"}
 
 
 @tool("checkin", "Start repeating spoken check-ins: every so often an agent looks at something and says how it is "
@@ -1088,6 +1133,7 @@ def timer_list(app, **_):
     return ok(". ".join((f"Alarm at {t['at']}" if t.get("kind") == "alarm" else
                          f"Check-in in {spoken_duration(max(0, t['due'] - time.time()))}" if t.get("kind") == "checkin" else
                          sleepwatch.describe(t) if t.get("kind") == "sleepwatch" else
+                         f"{t['label'].replace('Back: ', '', 1)} checks back at {t.get('at')}" if t.get("kind") == "agent_back" else
                          f"{spoken_duration(max(0, t['due'] - time.time()))} left")
                         + (f" for {t['label']}" if t["label"] and t.get("kind") != "sleepwatch" else "") for t in ts))
 

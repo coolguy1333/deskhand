@@ -6,6 +6,9 @@ Started by vc-screen when needed. It listens on $XDG_RUNTIME_DIR/deskhand/cursor
   {"output": "DP-1", "x": 100, "y": 200, "click": 1} same, then a click ripple
   "label": "Clicking"                               optional small tag next to the pointer
   {"label": "Typing"}                               just change the tag where the pointer already is
+  {"output": "DP-5", "draw": [{"shape": "circle", "x": 10, "y": 20, "w": 80, "h": 40, "text": "here"}], "ttl": 8}
+      marks drawn over the screen to SHOW them something (circle | box | arrow | underline | label; arrow points
+      at x,y; w/h optional); they replace that screen's marks and fade after ttl seconds. {"clear": 1} removes all.
 It fades out a few seconds after the last message and the program exits after a minute of nothing.
 Clicks pass straight through it; it never takes focus. A small KWin script marks its windows "exclude from capture",
 so the user sees it while the assistant looks, but it is never in the assistant's own pictures (or anyone's screenshots).
@@ -77,6 +80,61 @@ Window {
     property bool smooth: true
     property string label: ""
     function ripple() { rip.restart() }
+    property var marks: []
+    property real markAlpha: 0
+    onMarksChanged: { markAlpha = marks.length ? 1 : 0; ink.requestPaint() }
+    Behavior on markAlpha { NumberAnimation { duration: 300 } }
+
+    Canvas {                              // things drawn to SHOW them something: circles, boxes, arrows, labels
+        id: ink
+        anchors.fill: parent
+        opacity: w.markAlpha
+        onPaint: {
+            var c = getContext("2d");
+            c.clearRect(0, 0, width, height);
+            c.lineJoin = "round"; c.lineCap = "round";
+            for (var i = 0; i < w.marks.length; i++) {
+                var m = w.marks[i];
+                var mw = Math.max(m.w || 0, 0), mh = Math.max(m.h || 0, 0);
+                c.strokeStyle = "#D97757"; c.lineWidth = 5;
+                c.shadowColor = "rgba(0,0,0,0.45)"; c.shadowBlur = 6;
+                var lx = m.x, ly = m.y;
+                if (m.shape === "circle") {
+                    var rx = Math.max(mw / 2 + 14, 28), ry = Math.max(mh / 2 + 14, 28);
+                    c.beginPath(); c.ellipse(m.x - rx, m.y - ry, rx * 2, ry * 2); c.stroke();
+                    lx = m.x + rx * 0.7; ly = m.y + ry + 8;
+                } else if (m.shape === "box") {
+                    c.beginPath(); c.roundedRect(m.x - mw / 2 - 8, m.y - mh / 2 - 8, mw + 16, mh + 16, 10, 10); c.stroke();
+                    lx = m.x - mw / 2; ly = m.y + mh / 2 + 14;
+                } else if (m.shape === "underline") {
+                    var uw = Math.max(mw, 40);
+                    c.beginPath(); c.moveTo(m.x - uw / 2, m.y + mh / 2 + 6);
+                    c.quadraticCurveTo(m.x, m.y + mh / 2 + 14, m.x + uw / 2, m.y + mh / 2 + 4); c.stroke();
+                    lx = m.x - uw / 2; ly = m.y + mh / 2 + 20;
+                } else if (m.shape === "arrow") {
+                    var dx = m.x < width - 200 ? 1 : -1, dy = m.y > 160 ? -1 : 1;     // tail up-right of the target
+                    var sx = m.x + dx * 120, sy = m.y + dy * 90;
+                    var tx = m.x + dx * 18, ty = m.y + dy * 14;
+                    c.beginPath(); c.moveTo(sx, sy); c.quadraticCurveTo(sx - dx * 10, ty + dy * 10, tx, ty); c.stroke();
+                    var ang = Math.atan2(ty - (ty + dy * 10), tx - (sx - dx * 10));
+                    c.beginPath(); c.moveTo(tx, ty);
+                    c.lineTo(tx - 20 * Math.cos(ang - 0.45), ty - 20 * Math.sin(ang - 0.45)); c.moveTo(tx, ty);
+                    c.lineTo(tx - 20 * Math.cos(ang + 0.45), ty - 20 * Math.sin(ang + 0.45)); c.stroke();
+                    lx = sx + (dx > 0 ? 6 : -6); ly = sy + (dy < 0 ? -12 : 12);
+                }
+                if (m.text) {
+                    c.shadowBlur = 0;
+                    c.font = "600 17px sans-serif";
+                    var tw = c.measureText(m.text).width + 20, th = 30;
+                    var bx = Math.min(Math.max(lx - (m.shape === "arrow" && lx < m.x ? tw : 0), 4), width - tw - 4);
+                    var by = Math.min(Math.max(ly - th / 2, 4), height - th - 4);
+                    c.fillStyle = "#D97757"; c.strokeStyle = "#ffffff"; c.lineWidth = 1.5;
+                    c.beginPath(); c.roundedRect(bx, by, tw, th, th / 2, th / 2); c.fill(); c.stroke();
+                    c.fillStyle = "#ffffff"; c.fillText(m.text, bx + 10, by + 21);
+                }
+            }
+        }
+    }
 
     Item {
         id: cur
@@ -196,6 +254,22 @@ def main():
             except ValueError:
                 continue
             state["last"] = time.time()
+            if m.get("clear"):
+                for w in wins.values():
+                    w.setProperty("marks", [])
+                state["marks_until"] = 0
+                continue
+            if "draw" in m:
+                w = window(m.get("output", ""))
+                if w is None:
+                    continue
+                w.setProperty("marks", [dict(x) for x in m["draw"] if isinstance(x, dict)][:12])
+                if not w.isVisible():
+                    w.show()
+                ttl = min(max(float(m.get("ttl", 8)), 1), 120)
+                state["marks_until"] = max(state.get("marks_until", 0), time.time() + ttl)
+                state.setdefault("marked", {})[m["output"]] = time.time() + ttl
+                continue
             if m.get("hide"):
                 for w in wins.values():
                     w.setProperty("shown", False)
@@ -226,7 +300,14 @@ def main():
                 w.ripple()
 
     def tick():
-        idle = time.time() - state["last"]
+        now = time.time()
+        for out, until in list(state.get("marked", {}).items()):
+            if now > until and out in wins:
+                wins[out].setProperty("marks", [])
+                del state["marked"][out]
+        if state.get("marked"):
+            state["last"] = max(state["last"], now - FADE_AFTER + 0.5)   # keep the windows while marks show
+        idle = now - state["last"]
         if idle > FADE_AFTER:
             for w in wins.values():
                 if w.property("shown"):

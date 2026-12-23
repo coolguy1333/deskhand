@@ -25,13 +25,15 @@ tarball=$name-linux.tar.gz
 deb=deskhand_${version}_all.deb
 contents=(bin vc panel shim systemd desktop examples docs install.sh README.md LICENSE VERSION)
 required=(bin/deskhand bin/vc-desk bin/vc-screen bin/vc-agent-view bin/vc-agent-guard bin/vc-agent-inbox
-          bin/vc-launch bin/vc-cursor bin/vc-desk-view bin/vc-desk-vnc bin/vc-blank shim/ydotool
+          bin/vc-launch bin/vc-cursor bin/vc-desk-view bin/vc-desk-vnc bin/vc-blank bin/vc-drive bin/vc-obs
+          bin/vc-desk-mute bin/vc-game-wrap bin/vc-unity-prefs shim/ydotool
           vc/daemon.py vc/agents.py vc/config.py vc/tts_server.py panel/panel.py
           systemd/deskhand.service systemd/vc-ollama.service desktop/deskhand.desktop
           examples/settings.example.json examples/agent-rules.example.md examples/howto/README.md
           install.sh README.md LICENSE VERSION)
 executables=(bin/deskhand bin/vc-desk bin/vc-screen bin/vc-agent-view bin/vc-agent-guard bin/vc-agent-inbox
-             bin/vc-launch bin/vc-cursor bin/vc-desk-view bin/vc-desk-vnc bin/vc-blank shim/ydotool install.sh)
+             bin/vc-launch bin/vc-cursor bin/vc-desk-view bin/vc-desk-vnc bin/vc-blank bin/vc-drive bin/vc-obs
+             bin/vc-desk-mute bin/vc-game-wrap bin/vc-unity-prefs shim/ydotool install.sh)
 # SOURCE_DATE_EPOCH: the commit time, so the .deb is the same every time it is built from the same commit
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
 

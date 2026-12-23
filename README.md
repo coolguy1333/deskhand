@@ -39,6 +39,10 @@ Memory   "remember that …", "what do you remember about me", "forget the thing
 Apps     "open the calculator", "open my downloads folder", "close Firefox", "start recording"
 Yours    "game mode should set chat to 60 and open Steam", "make that a command"
 Sleep    "put the PC to sleep when my upload is done"
+Hands    "fill in this form on my screen", "show me where the export button is", "do it on a desk"
+Later    "at 3:15 restart my agents", "tell me when the print is done" (agents come back by themselves)
+Stream   "go live" (always asks yes or no first), "end the stream", "am I live?"
+Friends  "add Sam's Discord stream to my recording", "move it to the bottom right", "make it a quarter"
 ```
 
 Sound works with plain PipeWire/PulseAudio (`pactl`): the default output, the default mic, or the
@@ -50,7 +54,13 @@ A few tools talk to specific apps and say so when the app isn't there:
 - Music search, your playlists, likes, shuffle and seeking use the Spotifast player's command line;
   play/pause/skip work with any player (MPRIS).
 - Discord mute/deafen/leave uses the Vesktop client (the official app has no command line for it).
-- Games come from your Steam library.
+- Games come from your Steam library. A game whose Steam launch options start with `bin/vc-game-wrap` can
+  also run on a hidden agent desk (`vc-desk game <name>`), so an agent or a screen task can play it without
+  touching your screens; it is silent there and goes back to your own screen settings afterwards.
+- Streaming and recording use OBS through its WebSocket server (turn it on in OBS: Tools → WebSocket Server
+  Settings). "Go live" always asks yes or no first. "Add <friend>'s Discord stream" pops the stream out in
+  Discord/Vesktop, captures that window, crops the black bars (bars are one exact colour in every frame; video
+  never is) and puts it in a corner, top left at a third of the screen unless you say otherwise.
 
 ## Requirements
 
@@ -185,6 +195,11 @@ Esc = interrupt).
 - Agents work on their own hidden desks. `bin/vc-agent-guard` (a Claude Code PreToolUse hook) blocks any
   input tool aimed at your real screens unless you asked for your screen in so many words; looking is fine,
   and pictures are deleted when the job ends.
+- Going live on a stream always asks yes or no first, from the voice tool and from agents (`vc-obs stream start`
+  refuses without `--user-said-yes`), and adding a friend's stream while you are live asks too.
+- Fast screen tasks and agents that act on your screens stop when you press Escape twice, and a screen task
+  pauses whenever you touch your mouse or keyboard and carries on once you leave them alone.
+- Everything on an agent desk is muted: you never hear a desk.
 - Agents run Claude Code with `--permission-mode auto`; the rules they get are in
   [`vc/agents.py`](vc/agents.py) (`RULES`) plus your `agent-rules.md`.
 
@@ -210,6 +225,10 @@ Details for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `bin/vc-desk`, `bin/vc-desk-view` | the agents' hidden desktops, and a viewer to pull one onto your screen |
 | `bin/vc-screen`, `bin/vc-cursor` | pictures of your screens and exact input; the assistant's own pointer |
 | `bin/vc-agent-view` | the "watch live" window |
+| `bin/vc-drive`, `vc/drive_extras.py` | fast hands: a warm Claude session that sees each picture and sends several clicks/keys at once (~1 s a step), with a "boss" model checking in parallel, cheap watching, a won/lost ledger and optional per-game rules |
+| `vc/desks.py`, `vc/desk_audio.py`, `bin/vc-desk-mute` | who is on which agent desk; keeping desks silent |
+| `bin/vc-game-wrap`, `bin/vc-unity-prefs` | Steam games on an agent desk |
+| `vc/obs.py`, `bin/vc-obs` | OBS: stream, record, friends' Discord streams (pop out, capture, crop, place) |
 | `panel/panel.py` | the touch panel and tray icon |
 
 Settings are in `~/.config/deskhand/`, state and logs in `~/.local/state/deskhand/`

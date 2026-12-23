@@ -1,0 +1,16 @@
+#!/usr/bin/python3
+"""vc-unity-prefs save|restore <user.reg> <file>: keep a Unity game's own screen settings (Screenmanager *) across a
+run on an agent desk, so playing it on a desk never changes how it opens on their monitor."""
+import json
+import re
+import sys
+
+mode, reg, keep = sys.argv[1:4]
+PAT = re.compile(r'^("Screenmanager [^"]*")=dword:([0-9a-f]{8})$', re.M)
+s = open(reg, encoding="utf-8", errors="surrogateescape").read()
+if mode == "save":
+    json.dump(dict(PAT.findall(s)), open(keep, "w"))
+else:
+    old = json.load(open(keep))
+    s = PAT.sub(lambda m: f"{m.group(1)}=dword:{old.get(m.group(1), m.group(2))}", s)
+    open(reg, "w", encoding="utf-8", errors="surrogateescape").write(s)
