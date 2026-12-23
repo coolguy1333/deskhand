@@ -78,6 +78,34 @@ def activate(wid):
 
 
 HIS_INPUT = os.path.join(RUN, "his-input")
+ESC_ESC = os.path.join(RUN, "esc-esc")      # touched when the user presses Escape twice: stop what acts on their screen
+ESC_GAP = 0.6
+_esc_at = [0.0]
+
+
+def note_key(code, value):
+    """Watch for Escape pressed twice within ESC_GAP s (only WHEN Esc went down is kept). -> True on the second."""
+    if code != 1 or value != 1:                     # KEY_ESC down
+        return False
+    now = time.time()
+    if now - _esc_at[0] <= ESC_GAP:
+        _esc_at[0] = 0.0
+        try:
+            with open(ESC_ESC, "w"):
+                pass
+        except OSError:
+            pass
+        return True
+    _esc_at[0] = now
+    return False
+
+
+def esc_esc_since(t):
+    """The user pressed Escape twice after time t."""
+    try:
+        return os.path.getmtime(ESC_ESC) > t
+    except OSError:
+        return False
 
 
 def watch_his_input():
@@ -92,8 +120,9 @@ def watch_his_input():
                 r, _, _ = select.select(list(devs), [], [], 30)
                 for fd in r:
                     try:
-                        for _ev in devs[fd].read():
-                            pass
+                        for ev in devs[fd].read():
+                            if ev.type == 1:            # EV_KEY: only Escape-twice is looked for
+                                note_key(ev.code, ev.value)
                     except OSError:
                         devs.pop(fd, None)
                 if r and time.time() - last > 1:
@@ -217,6 +246,12 @@ class Hold:
                             continue
                         if ev.type == e.EV_MSC:
                             continue
+                        if ev.type == e.EV_KEY and ev.code == e.KEY_ESC:
+                            if note_key(ev.code, ev.value):    # Escape twice while held: stop, don't replay
+                                with self._lock:
+                                    self.buf = [b for b in self.buf if not (b[1] == e.EV_KEY and b[2] == e.KEY_ESC)]
+                                self.esc_esc = True
+                                continue
                         with self._lock:
                             self.buf.append((d.path, ev.type, ev.code, ev.value))
                 except OSError:

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Make sure the silent audio output for the agent desks exists (the user must never hear a desk) and print its
+# name. Programs on a desk get PULSE_SINK=<this> and the app name amx-vc-desk (a mixer app can be told to leave amx-*
+# streams alone).
+SINK=vc_desk_silent
+if ! pactl list short sinks 2>/dev/null | cut -f2 | grep -qx "$SINK"; then
+    def=$(pactl get-default-sink 2>/dev/null)
+    pactl load-module module-null-sink sink_name=$SINK \
+        sink_properties='device.description="Agent desks (silent)" node.passive=true' >/dev/null 2>&1
+    pactl set-sink-mute $SINK 1 >/dev/null 2>&1
+    [ -n "$def" ] && [ "$(pactl get-default-sink 2>/dev/null)" != "$def" ] && pactl set-default-sink "$def"
+fi
+echo "$SINK"

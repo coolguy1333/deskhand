@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""vc-obs: control OBS through its WebSocket server (for agents and testing).
+
+  vc-obs status
+  vc-obs stream start --user-said-yes | stream stop     (going live is public: only after their yes)
+  vc-obs record start | record stop
+  vc-obs discord add | pick [corner] [size]           pop out, capture, crop, place (default top left, third)
+  vc-obs discord move | fit | remove [corner] [size]  e.g. vc-obs discord move "bottom right" quarter
+  vc-obs call <RequestType> ['{"json": "data"}']      (any obs-websocket v5 request)
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from vc import obs  # noqa: E402
+
+
+class _Loop:
+    def call_soon_threadsafe(self, f):
+        f()
+
+
+class _App:
+    """Stands in for the daemon: a question here means 'ask them first', so it is printed and not answered."""
+    loop = _Loop()
+
+    def say(self, text):
+        print(text)
+
+    def ask_user(self, kind, say, yes, no=None, detail="", **_):
+        print("NEEDS THEIR YES:", say, detail)
+        sys.exit(3)
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    try:
+        if a[0] == "status":
+            print(json.dumps(obs.status(), indent=1))
+        elif a[0] == "stream" and a[1:2] == ["start"]:
+            if "--user-said-yes" not in a:
+                print("Refused: going live on Twitch is public. Ask them first (NEEDS_PERMISSION: Go live on Twitch), "
+                      "then run: vc-obs stream start --user-said-yes")
+                return 2
+            print(obs._do_go_live()["say"])
+        elif a[0] == "stream":
+            print(obs.obs_stream(_App(), "stop")["say"])
+        elif a[0] == "record":
+            r = obs.record(a[1] if len(a) > 1 else "start")
+            print(r["say"] if r else "OBS isn't open (or its WebSocket is off)")
+        elif a[0] == "discord":
+            act = a[1] if len(a) > 1 else "add"
+            corner, size = (a[2] if len(a) > 2 else ""), (a[3] if len(a) > 3 else "")
+            if act in ("add", "pick"):                    # run it here, not in a thread that dies with us
+                with obs.connect(start=True) as o:
+                    if o.call("GetStreamStatus")["outputActive"] and "--user-said-yes" not in a:
+                        print("Refused: the user is live. Ask before putting a friend's stream on the stream.")
+                        return 2
+                    scene = obs.current_scene(o)
+                obs._bring_in(_App(), "", obs.parse_corner(corner), obs.parse_size(size), scene, act)
+            else:
+                r = obs.obs_discord_stream(_App(), act, corner=corner, size=size)
+                print(r["say"], r.get("detail", ""))
+        elif a[0] == "call":
+            with obs.connect() as o:
+                print(json.dumps(o.call(a[1], json.loads(a[2]) if len(a) > 2 else None), indent=1))
+        else:
+            print(__doc__.strip())
+            return 2
+    except obs.OBSError as e:
+        print("OBS error:", e)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

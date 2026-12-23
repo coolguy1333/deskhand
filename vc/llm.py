@@ -320,6 +320,10 @@ def claude(prompt, model="haiku", system="", tools="", allowed="", resume=None, 
         cmd += ["--append-system-prompt", system]
     if tools is not None:
         cmd += ["--tools", tools]
+    if tools == "":
+        # No tools = no need for MCP servers or skills. Without this, `--tools ""` still sends every connector's
+        # tool list (~160k tokens, ): a 1-token answer took ~3.7 s instead of ~1.1 s.
+        cmd += ["--strict-mcp-config", "--disable-slash-commands"]
     if allowed:
         cmd += ["--allowedTools", allowed]
     if resume:
@@ -355,6 +359,53 @@ def claude(prompt, model="haiku", system="", tools="", allowed="", resume=None, 
         err = (r.stderr or r.stdout).strip()[-300:] or "no answer"
         note_cloud(err)
         return "", None, err
+
+
+def see(prompt, pictures, system, model="sonnet", timeout=60, effort="low"):
+    """One fast Claude call that is SENT the pictures (no Read tool step, no MCP servers or skills: ~1-2 s).
+    pictures = {name: png path}. -> (text, error)"""
+    if not cloud_ok():
+        return "", f"Claude unavailable ({cloud_why()})"
+    import base64
+    import io
+    from PIL import Image
+    content = []
+    for name, path in pictures.items():
+        try:
+            im = Image.open(path).convert("RGB")
+        except OSError as e:
+            return "", f"picture {name}: {e}"
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        content += [{"type": "text", "text": f"Picture of '{name}' ({im.width}x{im.height}):"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                 "data": base64.b64encode(buf.getvalue()).decode()}}]
+    content.append({"type": "text", "text": prompt})
+    cmd = ["claude", "-p", "--model", model, "--input-format", "stream-json", "--output-format", "stream-json",
+           "--verbose", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+           "--effort", effort, "--system-prompt", system]
+    msg = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+    try:
+        r = subprocess.run(cmd, input=msg, capture_output=True, text=True, timeout=timeout, env=clean_env(),
+                           cwd=os.path.join(config.STATE_DIR, "ask"))
+    except subprocess.TimeoutExpired:
+        return "", "it took too long"
+    except OSError as e:
+        return "", str(e)
+    for line in reversed(r.stdout.splitlines()):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("type") == "result":
+            if d.get("is_error"):
+                err = str(d.get("result") or d.get("subtype") or "error")[:300]
+                note_cloud(err)
+                return "", err
+            return (d.get("result") or "").strip(), None
+    err = (r.stderr or r.stdout).strip()[-300:] or "no answer"
+    note_cloud(err)
+    return "", err
 
 
 def claude_route(cfg, text, catalog, extra="", context=""):

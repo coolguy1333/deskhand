@@ -1,0 +1,50 @@
+#!/bin/sh
+# Steam launch option for games that may run on an agent desk:
+#     /path/to/deskhand/bin/vc-game-wrap %command%
+# Does nothing unless `vc-desk game <appid>` asked for this launch (a flag file, under 3 minutes old): then the
+# game opens on that hidden desk (its own X display, mouse and keyboard) instead of on their screens.
+HERE="$(dirname "$(readlink -f "$0")")"
+RUN="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/deskhand"
+id="${SteamAppId:-${SteamGameId:-}}"
+f="$RUN/game-desk-$id"
+if [ -n "$id" ] && [ -f "$f" ] && [ -n "$(find "$f" -mmin -3 2>/dev/null)" ]; then
+    n=$(cat "$f")
+    rm -f "$f"
+    case "$n" in
+        ''|*[!0-9]*) ;;
+        *)
+            export DISPLAY=":$((76 + n))"
+            unset WAYLAND_DISPLAY
+            export PROTON_ENABLE_WAYLAND=0 SDL_VIDEODRIVER=x11 GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
+            # a hidden desk gets ~1 frame a second if the game waits for vsync: present without waiting, cap at 60
+            export DXVK_CONFIG="dxgi.syncInterval = 0; d3d9.presentInterval = 0; dxgi.maxFrameRate = 60; d3d9.maxFrameRate = 60"
+            # never heard: a silent output, and a stream name a mixer app can be told to skip (amx-*)
+            export PULSE_SINK="$("$HERE"/vc-desk-mute)"
+            export PULSE_PROP_OVERRIDE="application.name=amx-vc-desk-$n"
+            export vblank_mode=0 __GL_SYNC_TO_VBLANK=0 MESA_VK_WSI_PRESENT_MODE=immediate
+            # no overlays on a desk: the FPS overlay (MangoHud) covers things the agent must see.
+            # If the launch options run goverlay's bgmod (MangoHud + vkBasalt + OptiScaler) right after this wrapper,
+            # leave it out here, and switch the layers off in case something else turns them on.
+            case "${1:-}" in */bgmod) shift ;; esac
+            export MANGOHUD=0 DISABLE_MANGOHUD=1 ENABLE_VKBASALT=0 DISABLE_VKBASALT=1
+            unset MANGOHUD_CONFIG MANGOHUD_CONFIGFILE
+            echo "$(date '+%F %T') $id -> desk $n (DISPLAY $DISPLAY)" >> "$RUN/game-desk.log"
+            echo "$$ $id" > "$RUN/desk-game-$n"     # exec keeps this pid: the desk stays while the game runs
+            # Unity games: full screen on the game desk (exactly 1920x1080, 16:9; `vc-desk game` starts it without
+            # the activity strip). A window on a hidden desk never draws, so no -screen-* window. Unity SAVES the
+            # size it ran at, so their own screen settings are put back when the game ends (no exec for that).
+            if [ -f UnityPlayer.dll ]; then
+                reg="${STEAM_COMPAT_DATA_PATH:-}/pfx/user.reg"
+                keep="$RUN/unity-prefs-$id.json"
+                [ -f "$reg" ] && "$HERE"/vc-unity-prefs save "$reg" "$keep"
+                "$@"
+                rc=$?
+                sleep 3                                   # wine writes user.reg as its last step
+                [ -f "$reg" ] && [ -f "$keep" ] && "$HERE"/vc-unity-prefs restore "$reg" "$keep"
+                rm -f "$RUN/desk-game-$n"
+                exit $rc
+            fi
+            ;;
+    esac
+fi
+exec "$@"

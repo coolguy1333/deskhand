@@ -133,7 +133,7 @@ def main():
     lab.setAlignment(Qt.AlignCenter)
     lab.setStyleSheet("background: #0d0d0c; color: #8a8a85; font-size: 16px;")
     lab.setMinimumSize(320, 240)
-    lab.resize(1080, 900)
+    lab.resize(1920, 1080)
 
     def tick():
         if not feed.dirty:

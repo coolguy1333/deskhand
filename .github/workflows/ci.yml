@@ -25,14 +25,15 @@ jobs:
       # The system python3 with the distro's modules, as most users will run it
       - name: Install Python modules
         run: |
-          libs="python3-pil python3-xlib python3-evdev shellcheck desktop-file-utils"
+          libs="python3-pil python3-xlib python3-evdev python3-numpy shellcheck desktop-file-utils"
           # shellcheck disable=SC2086
           sudo apt-get install -y --no-install-recommends $libs \
             || { sudo apt-get update && sudo apt-get install -y --no-install-recommends $libs; }
       - name: Every Python file compiles
         run: |
           for f in vc/*.py panel/panel.py tests/*.py shim/ydotool bin/vc-agent-guard bin/vc-agent-view bin/vc-blank \
-                   bin/vc-cursor bin/vc-desk bin/vc-desk-view bin/vc-desk-vnc bin/vc-screen bin/deskhand; do
+                   bin/vc-cursor bin/vc-desk bin/vc-desk-view bin/vc-desk-vnc bin/vc-screen bin/deskhand \
+                   bin/vc-drive bin/vc-obs bin/vc-unity-prefs; do
             python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
           done
       - name: Unit tests
@@ -42,7 +43,8 @@ jobs:
           mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
           python3 -m unittest discover -s tests -v
-      - run: shellcheck install.sh bin/vc-launch bin/vc-agent-inbox tests/e2e.sh packaging/build-release.sh
+      - run: shellcheck install.sh bin/vc-launch bin/vc-agent-inbox tests/e2e.sh packaging/build-release.sh \
+          bin/vc-game-wrap bin/vc-desk-mute
       - run: desktop-file-validate desktop/deskhand.desktop
 
   # The same build the release job runs, so a broken tarball or .deb can't ship
