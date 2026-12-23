@@ -19,7 +19,8 @@ if [ -n "$id" ] && [ -f "$f" ] && [ -n "$(find "$f" -mmin -3 2>/dev/null)" ]; th
             # a hidden desk gets ~1 frame a second if the game waits for vsync: present without waiting, cap at 60
             export DXVK_CONFIG="dxgi.syncInterval = 0; d3d9.presentInterval = 0; dxgi.maxFrameRate = 60; d3d9.maxFrameRate = 60"
             # never heard: a silent output, and a stream name a mixer app can be told to skip (amx-*)
-            export PULSE_SINK="$("$HERE"/vc-desk-mute)"
+            sink="$("$HERE"/vc-desk-mute)"
+            export PULSE_SINK="$sink"
             export PULSE_PROP_OVERRIDE="application.name=amx-vc-desk-$n"
             export vblank_mode=0 __GL_SYNC_TO_VBLANK=0 MESA_VK_WSI_PRESENT_MODE=immediate
             # no overlays on a desk: the FPS overlay (MangoHud) covers things the agent must see.
