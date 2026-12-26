@@ -288,6 +288,16 @@ class Surface:
 CLAUDE_FLAGS = ["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
 
 
+def model_id(name):
+    """sonnet/opus -> the newest full id (same table as vc/llm.py; the installed Claude Code only knows 5.5)."""
+    try:
+        sys.path.insert(0, ROOT)
+        from vc import llm
+        return llm.model_id(name)
+    except Exception:
+        return {"sonnet": "claude-sonnet-5-6", "opus": "claude-opus-5-6"}.get(name, name)
+
+
 def _claude_once(prompt, system, model, effort, tools="", images=(), timeout=240):
     """One separate Claude call (not the fast session). images = [(name, size, b64)]. -> text"""
     content = []
@@ -295,7 +305,7 @@ def _claude_once(prompt, system, model, effort, tools="", images=(), timeout=240
         content += [{"type": "text", "text": f"Picture of {name} ({size}):"},
                     {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}]
     content.append({"type": "text", "text": prompt})
-    cmd = ["claude", "-p", "--model", model, "--effort", effort, "--input-format", "stream-json",
+    cmd = ["claude", "-p", "--model", model_id(model), "--effort", effort, "--input-format", "stream-json",
            "--output-format", "stream-json", "--verbose", "--tools", tools, "--system-prompt", system] + CLAUDE_FLAGS
     if tools:
         cmd += ["--allowedTools", tools.replace(",", " ")]
@@ -375,7 +385,7 @@ class Boss:
         self.last_at, self.last_step = 0.0, 0
 
     def start(self):
-        cmd = ["claude", "-p", "--model", self.model, "--effort", "medium", "--input-format", "stream-json",
+        cmd = ["claude", "-p", "--model", model_id(self.model), "--effort", "medium", "--input-format", "stream-json",
                "--output-format", "stream-json", "--verbose", "--tools", "WebSearch,WebFetch",
                "--allowedTools", "WebSearch WebFetch", "--system-prompt", BOSS_SYSTEM] + CLAUDE_FLAGS
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"))}
@@ -478,7 +488,7 @@ class Brain:
         self.turns = 0
 
     def start(self):
-        cmd = ["claude", "-p", "--model", self.model, "--input-format", "stream-json", "--output-format",
+        cmd = ["claude", "-p", "--model", model_id(self.model), "--input-format", "stream-json", "--output-format",
                "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config",
                "--disable-slash-commands",
                "--no-session-persistence", "--effort", "low", "--system-prompt", self.system]

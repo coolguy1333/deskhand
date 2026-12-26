@@ -609,7 +609,7 @@ class Agent:
         agent_log(self, f"=== {'START' if self.fresh else 'CONTINUE'} \"{self.title}\" model={self.model} effort={self.effort} "
                         f"screen={'yes' if self.screen else 'no'} session={self.session} folder={self.work}")
         agent_log(self, "PROMPT: " + " ".join(prompt.split())[:3000])
-        cmd = ["claude", "-p", prompt, "--model", self.model, "--effort", self.effort or "medium",
+        cmd = ["claude", "-p", prompt, "--model", llm.model_id(self.model), "--effort", self.effort or "medium",
                "--permission-mode", "auto",
                "--output-format", "stream-json", "--verbose", "--append-system-prompt", rules,
                "--settings", settings]

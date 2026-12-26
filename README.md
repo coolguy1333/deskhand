@@ -261,3 +261,9 @@ ready `PKGBUILD` and `SHA256SUMS`. See [CHANGELOG.md](CHANGELOG.md).
 
 [PolyForm Noncommercial 1.0.0](LICENSE): free to use, change and share for noncommercial purposes.
 Selling it or any commercial use needs written permission first.
+
+## Sonnet and Opus follow the newest model
+Older Claude Code builds map their `sonnet`/`opus` aliases to an older release, so every `claude` call goes through
+`llm.model_id()`: `sonnet` -> `claude-sonnet-5-6`, `opus` -> `claude-opus-5-6` (haiku/fable unchanged). Once a day
+`llm.update_models()` tries the next minor and major id with a one-word call and saves the newest one that really answers
+in `models.json` in the config folder (delete it to return to `llm.MODEL_DEFAULTS`). Tests: tests/test_models.py.

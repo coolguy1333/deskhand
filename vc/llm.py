@@ -217,6 +217,51 @@ def quick(cfg, prompt, system="", as_json=False, timeout=40):
 # ---------------------------------------------------------------- which Claude does the work
 MODELS = ("haiku", "sonnet", "opus", "fable")
 AUTO_PICKS = ("haiku", "sonnet", "opus")         # Fable only when they name it
+
+# Sonnet and Opus mean the NEWEST version. The installed Claude Code (2.1.353) maps its aliases
+# to 5.5, so the real ids live here; llm.update_models() probes for newer ones daily and writes MODELS_FILE.
+MODELS_FILE = os.path.join(config.CONFIG_DIR, "models.json")
+MODEL_DEFAULTS = {"sonnet": "claude-sonnet-5-6", "opus": "claude-opus-5-6"}
+
+
+def model_id(name):
+    """sonnet/opus -> the newest known full id; anything else (haiku, fable, a full id) is passed through."""
+    if name not in MODEL_DEFAULTS:
+        return name
+    try:
+        with open(MODELS_FILE) as f:
+            got = json.load(f).get(name)
+        if isinstance(got, str) and got.startswith(f"claude-{name}-"):
+            return got
+    except (OSError, ValueError, AttributeError):
+        pass
+    return MODEL_DEFAULTS[name]
+
+
+def _model_works(mid):
+    """True when a one-word call to this exact model id really ran (an unknown id answers rc 0 with zero tokens)."""
+    try:
+        r = subprocess.run(["claude", "-p", "Reply OK", "--model", mid, "--tools", "", "--strict-mcp-config",
+                            "--disable-slash-commands", "--no-session-persistence", "--output-format", "json",
+                            "--effort", "low"], capture_output=True, text=True, timeout=90, env=clean_env(),
+                           cwd=os.path.join(config.STATE_DIR, "ask"), stdin=subprocess.DEVNULL)
+        out = r.stdout[r.stdout.index("{"):]
+        usage = (json.loads(out).get("modelUsage") or {}).get(mid) or {}
+        return bool(usage.get("outputTokens"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def update_models(force=False):
+    """Once a day: for sonnet and opus, try the next minor / major version after the one in use; adopt it when it
+    answers. -> {"sonnet": id, "opus": id}. Costs nothing when there is no newer model (unknown ids bill 0)."""
+    try:
+        with open(MODELS_FILE) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    if not force and time.time() - data.get("checked", 0) < 20 * 3600 or not cloud_ok():
+        return {n: model_id(n) for n in MODEL_DEFAULTS}
 _NAME = r"(fable|fabel|faible|opus|sonnet|sonnett|haiku|hiku)"
 _ALIAS = {"fabel": "fable", "faible": "fable", "sonnett": "sonnet", "hiku": "haiku"}
 _SPOKEN = re.compile(
@@ -314,7 +359,7 @@ def claude(prompt, model="haiku", system="", tools="", allowed="", resume=None, 
     """One non-interactive claude call. -> (text, session_id, error)"""
     if not cloud_ok():                    # known to be out: don't spend seconds finding out again
         return "", None, f"Claude unavailable ({cloud_why()})"
-    cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "json", "--permission-mode", "dontAsk",
+    cmd = ["claude", "-p", prompt, "--model", model_id(model), "--output-format", "json", "--permission-mode", "dontAsk",
            "--effort", effort or ("high" if model == "haiku" else "medium")]    # medium by default
     if system:
         cmd += ["--append-system-prompt", system]
@@ -381,7 +426,7 @@ def see(prompt, pictures, system, model="sonnet", timeout=60, effort="low"):
                     {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                  "data": base64.b64encode(buf.getvalue()).decode()}}]
     content.append({"type": "text", "text": prompt})
-    cmd = ["claude", "-p", "--model", model, "--input-format", "stream-json", "--output-format", "stream-json",
+    cmd = ["claude", "-p", "--model", model_id(model), "--input-format", "stream-json", "--output-format", "stream-json",
            "--verbose", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
            "--effort", effort, "--system-prompt", system]
     msg = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
