@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.0](https://github.com/coolguy1333/deskhand/compare/v1.3.3...v1.4.0) (2026-12-26)
+
+
+### Features
+
+* sonnet and opus use the newest model, checked daily ([07fd529](https://github.com/coolguy1333/deskhand/commit/07fd5292fb044c88e03ccd137fb043e953a7131a))
+* sonnet and opus use the newest model, checked daily ([a0549bc](https://github.com/coolguy1333/deskhand/commit/a0549bc84892626ce4221a73ff4f0aa41a79d599))
+
 ## [1.3.3](https://github.com/coolguy1333/deskhand/compare/v1.3.2...v1.3.3) (2026-12-26)
 
 
