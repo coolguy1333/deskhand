@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.1](https://github.com/coolguy1333/deskhand/compare/v1.3.0...v1.3.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **obs:** record with a friend's Discord stream reliably ([c6c77ce](https://github.com/coolguy1333/deskhand/commit/c6c77ce308ca6995fed88f9f5044daf2bb5d9fae))
+* **view:** stop pictures flickering while scrolling the Watch window ([260c942](https://github.com/coolguy1333/deskhand/commit/260c942925b510d4f2e9a621de0693a30fb71377))
+* Watch window picture flicker and recording with a Discord stream ([bc8eb8e](https://github.com/coolguy1333/deskhand/commit/bc8eb8e1445da37e090d7dd9660ff5175ee2a2c3))
+
 ## [1.3.0](https://github.com/coolguy1333/deskhand/compare/v1.2.0...v1.3.0) (2026-12-23)
 
 
