@@ -867,7 +867,8 @@ def obs_record(app, action="start", **_):
             return fail("OBS is already open, so I can't start a recording from here",
                         "OBS only takes --startrecording when it launches. Close OBS and ask again, or turn on "
                         "its WebSocket server (Tools → WebSocket Server Settings) and tell me.")
-        launch(["obs", "--startrecording", "--minimize-to-tray"])
+        if not obs.launch_obs(["--startrecording", "--minimize-to-tray"]):   # hides a stale Discord capture too
+            return fail("OBS is still starting", "Ask again in a few seconds.")
         return ok("Recording")
     if not running:
         return fail("OBS isn't running")

@@ -1328,7 +1328,10 @@ class App:
         low = text.lower()
         if plan.get("by") and plan["by"] == self.cfg.get("local_model"):
             plan = self.local_rails(plan, text, hint)
-        if len(plan["steps"]) > 1 and not re.search(r"\b(and|then|also|plus|after that|both|everything)\b|,", low):
+        together = {st["tool"] for st in plan["steps"]} == {"obs_record", "obs_discord_stream"}   # "record
+        # with/including/and X's stream" is one ask with two steps: the brain only plans both when the stream is named
+        if len(plan["steps"]) > 1 and not together and not re.search(
+                r"\b(and|then|also|plus|after that|both|everything)\b|,", low):
             plan["steps"] = plan["steps"][:1]        # one request, one step: no extras they did not ask for
         if not hint and re.match(r"^(how (do|can|would|should) (i|you|we)|how to|why (do|does|is|are|did)|what does)\b",
                                  low) and plan["steps"] and plan["steps"][0]["tool"] not in ("ask", "screen_look"):
@@ -1360,6 +1363,11 @@ class App:
                 if not to or "deskhand" not in (to.task + " " + to.title).lower():
                     st["tool"], st["args"] = "agent", {"task": text + self.CHANGE_ME}
         steps = [x for x in (self.plan_step(s, text, hint, len(plan["steps"]) == 1) for s in plan["steps"]) if x]
+        names = [n for n, _ in steps]                # "record with X's stream" = stream FIRST, then record
+        if "obs_discord_stream" in names and any(n == "obs_record" and (a.get("action") or "start") == "start"
+                                                 for n, a in steps):
+            steps = [(n, dict(a, record=True) if n == "obs_discord_stream" else a) for n, a in steps
+                     if not (n == "obs_record" and (a.get("action") or "start") == "start")]
         if hint and hint[0] in ("remember", "forget", "memories", "note", "timer", "alarm", "timer_cancel", "power",
                                 "undo", "repeat", "lock", "briefing", "help") and len(steps) == 1 and steps[0][0] != hint[0] \
                 and not (steps[0][0] == "later" and hint[0] in ("timer", "alarm")):   # "at 3:15 do X" is not an alarm
