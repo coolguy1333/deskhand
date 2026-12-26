@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.3](https://github.com/coolguy1333/deskhand/compare/v1.3.2...v1.3.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **desk:** hand pages back only while the screen is locked or blanked ([7b8be4a](https://github.com/coolguy1333/deskhand/commit/7b8be4af1106d2498c36dbdd087416e85e039169))
+* **desk:** hand pages back only while the screen is locked or blanked ([10d6c27](https://github.com/coolguy1333/deskhand/commit/10d6c270f701b376338ab7e1608416eceedbe0db))
+
 ## [1.3.2](https://github.com/coolguy1333/deskhand/compare/v1.3.1...v1.3.2) (2026-12-26)
 
 
