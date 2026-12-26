@@ -250,12 +250,15 @@ the blended seam; `place()` uses scale-inner bounds of a fraction of the canvas,
 
 - `agent_model` / `ask_model` default to `auto`: the brain picks per job (agent arg `model`: haiku = tiny
   chore, sonnet = normal, opus = heavy coding/debugging/big server work; ask arg `level`: "simple" = standalone
-  fact → Haiku, else Sonnet). Web lookups and follow-ups stay on Sonnet. `hard_model` is what "use Opus" means.
+  fact → Haiku, else Sonnet). Web lookups and follow-ups stay on Sonnet. Research, price checks, document and
+  spreadsheet edits and writing stay on Sonnet however long the job is; Opus only when the core of the job is
+  code, debugging or risky server work. `hard_model` is what "use Opus" means.
 - Fable is used only when you name it ("use Fable", "ask Fable", "have Fable do it"): `llm.spoken_model()` plus
   `App.named_model()` (the brain's reading counts only if the name is in your words). "Switch the voice to fable"
   is not a model request.
 - Effort (`--effort`), `llm.effort_for()`: your words ("Opus high", "think hard") > Haiku always high > Fable
-  medium unless you say otherwise > setting `effort` > the brain's pick (medium/high) > medium. Every
+  medium unless you say otherwise > setting `effort` > the brain's pick (medium/high) > medium. The brain picks
+  high only for tricky debugging, a large or delicate code change or risky server work, never for length alone. Every
   `llm.claude()` call passes `--effort`.
 - Telling a running agent "use Fable high for that" switches its model/effort and restarts its current step.
 - Plan limits: `usage.limits()` runs `claude -p /usage` (no model call, ~2 s, cached 90 s) for the 5-hour,

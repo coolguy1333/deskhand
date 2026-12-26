@@ -45,10 +45,14 @@ otherwise "full"), effort ("medium" normally; "high" for a question that needs c
 code, find or change files, investigate a problem, multi-step work on screen. Args: task (their full request, their \
 words), screen (true if the job needs seeing or clicking on the screen), model (which Claude does the job, by how \
 hard it is: "haiku" for a tiny chore with one or two obvious steps (open a folder, check one file or setting); \
-"sonnet" for normal jobs (installs, fixes, settings, files, web tasks, quick server checks); "opus" for heavy work: \
-writing or changing real code, debugging, changes to this assistant, big or risky multi-step server/VM work. \
-Never "fable" unless they asked for Fable by name.), effort (how hard it thinks: "medium" normally; "high" for \
-tricky debugging, big code changes, careful or risky server work)
+"sonnet" for normal jobs (installs, fixes, settings, files, web tasks, quick server checks, routine updates of containers/VMs/packages) and for ALL research, \
+looking things up, price checks/shopping, comparing products, reading or editing documents and spreadsheets, \
+writing text, notes or a skill/instructions file: sonnet even when the job is long or has many parts (long is not \
+hard); "opus" only when the core of the job is heavy work: writing or changing real code, debugging, changes to \
+this assistant, big or risky multi-step server/VM work. Never "fable" unless they asked for Fable by name.), \
+effort (how hard it thinks: "medium" for almost everything, including long, multi-part and research jobs and most \
+opus jobs; "high" only for tricky debugging, a large or delicate code change, or risky server work where a mistake \
+breaks something (network, storage, backups, deleting data; routine updates are not risky). Never "high" just because the job is long or has many steps)
 - When the user names a Claude model ("use Fable", "have Opus do it", "ask Sonnet", "Fable, …") they are choosing who \
 does the work: still ask or agent as usual, with model set to the one they named. It is never about the voice. \
 The same for how hard it should think ("Opus high", "Fable medium", "high effort", "think hard"): set effort.
