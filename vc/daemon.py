@@ -112,6 +112,10 @@ class App:
     def tidy():
         """Screenshots are never kept: clear any a crash left behind, and agent scratch folders after 30 days."""
         import shutil
+        try:
+            llm.update_models()                   # "sonnet"/"opus" follow the newest model by themselves
+        except Exception as e:  # noqa: BLE001
+            log(f"model check failed: {type(e).__name__}: {e}")
         for d in os.listdir(config.RUN_DIR):
             if d.startswith("look-") or d == "screen":
                 shutil.rmtree(os.path.join(config.RUN_DIR, d), ignore_errors=True)
