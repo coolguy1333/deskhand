@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.2](https://github.com/coolguy1333/deskhand/compare/v1.3.1...v1.3.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **brain:** pick Sonnet for research and keep effort at medium ([9712df7](https://github.com/coolguy1333/deskhand/commit/9712df74c81749674484d5dff6b95fe6d44ba0d0))
+* pick Sonnet for research jobs and keep effort at medium ([e448f91](https://github.com/coolguy1333/deskhand/commit/e448f911c152ffd8dc0ee47b9a086a4b7d609470))
+
 ## [1.3.1](https://github.com/coolguy1333/deskhand/compare/v1.3.0...v1.3.1) (2026-12-26)
 
 
