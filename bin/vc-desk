@@ -24,7 +24,8 @@ agent can browse, download and upload without touching the user's screens, point
      or vc-desk bring https://…            (or any address, signed in to that site like their own Firefox)
                                           in parallel with them; their own tab is left alone
   vc-desk return [url]                    done with it: closes it here and, if the page changed, opens the result
-                                          in their Firefox as soon as they step away (never while they are using it)
+                                          in their Firefox the next time their screen is locked or blanked (never
+                                          while they are at the computer; sign-in pages are never handed back)
   vc-desk show | hide                     put the desk in a resizable window (scaled to fit) so THE USER can
                                           use it (sign-in, captcha), or hide it again
   vc-desk status | stop
@@ -758,13 +759,15 @@ def give_back(desk, url=None):
         die("could not tell which page to give back: pass it, vc-desk return <url>")
     if rec and url == rec.get("url"):
         print("ok: the page did not change, and their own tab still has it, so there is nothing to bring back.")
+    elif SIGNIN_RE.search(url):              # a sign-in page is no result: never pop it up in their Firefox
+        print("ok: that is a sign-in page, not a result, so nothing goes back to their Firefox.")
     else:
         subprocess.run(["systemd-run", "--user", "--collect", f"--unit=vc-desk-return-{time.time_ns()}",
                         "--description=Deskhand: give a page back when the user is away",
                         sys.executable, os.path.abspath(__file__), "return-later", url],
                        capture_output=True, env=dict(os.environ, VC_DESK=str(DESK)))
-        print(f"ok: {url} will open in their own Firefox as a new tab as soon as they step away from the computer "
-              "(never while they are using it). Do not wait for it.")
+        print(f"ok: {url} will open in their own Firefox as a new tab the next time their screen is locked or "
+              "blanked (never while they are at the computer). Do not wait for it.")
     if firefox_running():                    # close it here (the last tab just goes blank)
         desk.tidy()
         desk.combo("ctrl+w")
@@ -774,11 +777,30 @@ def give_back(desk, url=None):
         pass
 
 
+SIGNIN_RE = re.compile(r"cloudflareaccess\.com|accounts\.google\.com|login\.microsoftonline\.com|"
+                       r"login\.live\.com|/oauth|/sso\b|/saml|/login|/signin|/sign-in|/auth\b", re.I)
+
+
+def screen_away():
+    """The user's screens are blanked ("blank my screens") or the session is locked."""
+    from vc import config
+    if config.blanked():
+        return True
+    try:
+        r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.ScreenSaver", "--object-path",
+                            "/ScreenSaver", "--method", "org.freedesktop.ScreenSaver.GetActive"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "true" in r.stdout
+
+
 def return_later(url):
-    from vc import borrow
-    end = time.time() + 6 * 3600
-    while time.time() < end and borrow.he_is_busy():
-        time.sleep(5)
+    # Waiting only for a short pause in keyboard/mouse use popped pages up in their Firefox while they were just
+    # reading or watching. Now only while the screen is locked or blanked: the tab waits for them to come back.
+    end = time.time() + 24 * 3600
+    while time.time() < end and not screen_away():
+        time.sleep(10)
     if time.time() < end:
         subprocess.run(["firefox", "--new-tab", url], capture_output=True, timeout=30)
 

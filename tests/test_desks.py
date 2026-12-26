@@ -95,6 +95,42 @@ class IdleCheck(unittest.TestCase):
         self.assertEqual(self.run_check([self.agent("running", desk=2)], used=600), ["1"])
 
 
+def load_desk_module():
+    l = importlib.machinery.SourceFileLoader("vc_desk_m", os.path.join(ROOT, "bin", "vc-desk"))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader("vc_desk_m", l))
+    l.exec_module(m)
+    return m
+
+
+class ReturnLater(unittest.TestCase):
+    """Pages go back to the user's Firefox only while they are away, and sign-in pages never."""
+
+    def setUp(self):
+        self.m = load_desk_module()
+
+    def test_signin_pages_are_recognised(self):
+        for u in ("https://login.microsoftonline.com/common/oauth2/authorize", "https://accounts.google.com/x",
+                  "https://example.com/login?next=/", "https://team.cloudflareaccess.com/cdn-cgi/access/login"):
+            self.assertTrue(self.m.SIGNIN_RE.search(u), u)
+        for u in ("https://example.com/campus/portal/home", "https://github.com/owner/repo/pull/3"):
+            self.assertFalse(self.m.SIGNIN_RE.search(u), u)
+
+    def test_waits_until_screen_is_away(self):
+        calls = []
+        away = iter([False, False, True])
+        with mock.patch.object(self.m, "screen_away", lambda: next(away)), \
+                mock.patch.object(self.m.time, "sleep", lambda s: None), \
+                mock.patch.object(self.m.subprocess, "run", lambda a, **k: calls.append(a)):
+            self.m.return_later("https://example.com/page")
+        self.assertEqual(calls, [["firefox", "--new-tab", "https://example.com/page"]])
+
+    def test_idle_alone_is_not_away(self):
+        with mock.patch("vc.config.blanked", return_value=False), \
+                mock.patch.object(self.m.subprocess, "run",
+                                  return_value=mock.Mock(stdout="(false,)\n")):
+            self.assertFalse(self.m.screen_away())
+
+
 if __name__ == "__main__":
     unittest.main()
 
