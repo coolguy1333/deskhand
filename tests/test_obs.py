@@ -136,3 +136,49 @@ class Placement(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamCapture(unittest.TestCase):
+    """The Discord-stream capture must never show the wrong window, and OBS must only be started once."""
+
+    class Tr:
+        def __init__(self, w, h):
+            self.w, self.h = w, h
+
+        def call(self, req, data=None):
+            return {"sceneItemTransform": {"sourceWidth": self.w, "sourceHeight": self.h}}
+
+    def test_capture_of_the_main_window_is_rejected(self):
+        pop = {"id": "p", "w": 1080, "h": 608}
+        main = {"id": "m", "w": 1080, "h": 640}         # nearly the same shape: only the size tells them apart
+        self.assertTrue(obs._source_matches(self.Tr(1080, 608), "s", 1, pop, [pop, main]))
+        self.assertFalse(obs._source_matches(self.Tr(1080, 640), "s", 1, pop, [pop, main]))
+
+    def test_saved_capture_is_hidden_before_obs_opens(self):
+        import json
+        import os
+        import tempfile
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "Untitled.json")
+        with open(path, "w") as f:
+            json.dump({"sources": [{"id": "scene", "settings": {"items": [
+                {"name": obs.FRIEND, "visible": True}, {"name": "Game", "visible": True}]}}]}, f)
+        with mock.patch.object(obs, "_scene_file", return_value=path), \
+                mock.patch.object(obs, "run", return_value=mock.Mock(returncode=1)):
+            self.assertTrue(obs.hide_friend_in_config())
+            self.assertFalse(obs.hide_friend_in_config())          # already hidden: file left alone
+        items = json.load(open(path))["sources"][0]["settings"]["items"]
+        self.assertEqual([i["visible"] for i in items], [False, True])
+
+    def test_obs_is_launched_once(self):
+        import os
+        import tempfile
+        stamp = os.path.join(tempfile.mkdtemp(), "launched")
+        launched = []
+        with mock.patch.object(obs, "LAUNCH_STAMP", stamp), \
+                mock.patch.object(obs, "run", return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(obs, "hide_friend_in_config"), \
+                mock.patch.object(obs, "launch", side_effect=launched.append):
+            self.assertTrue(obs.launch_obs(["--minimize-to-tray"]))
+            self.assertFalse(obs.launch_obs(["--startrecording"]))  # a second ask in the same second
+        self.assertEqual(launched, [["obs", "--minimize-to-tray"]])

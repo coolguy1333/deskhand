@@ -57,8 +57,32 @@ def ws_conf():
     return config.read_json(WS_CONF, {}) or {}
 
 
+RUN_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+LAUNCH_STAMP = os.path.join(RUN_DIR, "deskhand-obs-launched")
+_launch_lock = threading.Lock()
+
+
 def obs_running():
-    return run(["pgrep", "-x", "obs"]).returncode == 0
+    """OBS is open, or one of our launches is still starting it ("start recording with X's stream" once launched
+    OBS twice in the same second; the second copy lost the WebSocket port and nothing could control it)."""
+    if run(["pgrep", "-x", "obs"]).returncode == 0:
+        return True
+    try:
+        return time.time() - os.path.getmtime(LAUNCH_STAMP) < 20
+    except OSError:
+        return False
+
+
+def launch_obs(args):
+    """Start OBS once (args after "obs"). -> False when it is already open/starting."""
+    with _launch_lock:
+        if obs_running():
+            return False
+        hide_friend_in_config()
+        with open(LAUNCH_STAMP, "w"):
+            pass
+        launch(["obs", *args])
+        return True
 
 
 class OBS:
@@ -186,14 +210,17 @@ class OBS:
 
 
 # ---------------------------------------------------------------------------------------------- helpers
-def connect(start=False, wait=25):
-    """-> OBS client. start=True opens OBS (minimised to tray, no recording) when it is closed."""
+def connect(start=False, wait=None):
+    """-> OBS client. start=True opens OBS (minimised to tray, no recording) when it is closed.
+    OBS can take ~30 s to open its WebSocket (browser sources), so waiting after a start is 60 s, not 25:
+    "start recording with X's stream" failed with "couldn't reach OBS" because the recording had just launched it."""
+    wait = wait if wait is not None else (60 if start else 25)
     if not ws_conf().get("server_enabled"):
         raise OBSError("OBS's WebSocket server is turned off (Tools → WebSocket Server Settings)")
     if not obs_running():
         if not start:
             raise OBSError("OBS isn't running")
-        launch(["obs", "--minimize-to-tray", "--disable-shutdown-check"])
+        launch_obs(["--minimize-to-tray", "--disable-shutdown-check"])
     end = time.time() + wait
     while True:
         try:
@@ -210,9 +237,75 @@ def current_scene(o):
 
 def find_item(o, scene, name):
     for it in o.call("GetSceneItemList", {"sceneName": scene})["sceneItems"]:
-        if it["sourceName"] == name:
+        if name and it["sourceName"] == name:
             return it
     return None
+
+
+def _scene_file():
+    """The saved scene collection OBS opens with."""
+    try:
+        with open(os.path.join(OBS_DIR, "user.ini")) as f:
+            ini = f.read()
+    except OSError:
+        ini = ""
+    m = re.search(r"^SceneCollectionFile=(.+)$", ini, re.M)
+    name = m.group(1).strip() if m else "Untitled.json"
+    return os.path.join(OBS_DIR, "basic", "scenes", name if name.endswith(".json") else name + ".json")
+
+
+def _edit_scene_file(change):
+    """OBS closed: load the saved scene collection, change(d) -> True if changed, write it back atomically."""
+    path = _scene_file()
+    try:
+        with open(path) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not change(d):
+        return False
+    with open(path + ".deskhand-tmp", "w") as f:
+        json.dump(d, f, indent=4)
+    os.replace(path + ".deskhand-tmp", path)
+    return True
+
+
+def hide_friend_in_config():
+    """OBS closed (pgrep, not obs_running: that also counts a launch still starting): mark the Discord-stream capture
+    hidden in the saved scene collection, so OBS never opens showing whatever window it last captured (it once
+    opened recording the WHOLE Discord window)."""
+    if run(["pgrep", "-x", "obs"]).returncode == 0:
+        return False
+
+    def change(d):
+        changed = False
+        for src in d.get("sources", []):
+            if src.get("id") != "scene":
+                continue
+            for it in src.get("settings", {}).get("items", []):
+                if it.get("name") and it.get("name") in (FRIEND, OLD_FRIEND) and it.get("visible"):
+                    it["visible"] = False
+                    changed = True
+        return changed
+    return _edit_scene_file(change)
+
+
+def hide_stale_friend(o):
+    """OBS open: hide the Discord-stream capture unless a Discord pop-out exists for it to show."""
+    try:
+        if popouts(discord_windows()):
+            return False
+    except Exception:  # noqa: BLE001  (KWin unreachable: hiding is the safe side)
+        pass
+    changed = False
+    for scene in [x["sceneName"] for x in o.call("GetSceneList")["scenes"]]:
+        for name in (FRIEND, OLD_FRIEND):
+            it = find_item(o, scene, name)
+            if it and it["sceneItemEnabled"]:
+                o.call("SetSceneItemEnabled", {"sceneName": scene, "sceneItemId": it["sceneItemId"],
+                                               "sceneItemEnabled": False})
+                changed = True
+    return changed
 
 
 def has_stream_key():
@@ -491,13 +584,88 @@ def place(o, scene, item_id, corner="top left", size=1 / 3, crop=True):
     return cut, (corner, bw, bh)
 
 
-def _source_matches(o, scene, item_id, win):
-    """Does the capture show that window? (same shape, give or take its title bar)"""
+def active_window():
+    """-> internalId of the window the user is in now (or "")."""
+    from . import kwinbus
+    try:
+        out = kwinbus.script("const a = workspace.activeWindow; out(a ? String(a.internalId) : '');")
+    except Exception:  # noqa: BLE001
+        return ""
+    return out[0] if out else ""
+
+
+def tuck_away(win_id, back_to=""):
+    """Keep the stream pop-out BEHIND the user's windows (it must never sit in front of their stuff) and give focus
+    back to the window they were in. Not minimised: a minimised window stops drawing, so OBS would freeze.
+    -> True when KWin found the pop-out."""
+    from . import kwinbus
+    js = ("let hit = false; for (const w of workspace.windowList()) { const id = String(w.internalId); "
+          "if (id === %r) { w.keepAbove = false; w.keepBelow = true; hit = true; } } "
+          "for (const w of workspace.windowList()) { if (String(w.internalId) === %r && !w.minimized) "
+          "{ workspace.activeWindow = w; } } out(hit ? 'ok' : 'none');" % (win_id, back_to))
+    try:
+        return kwinbus.script(js) == ["ok"]
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def share_dialog_open():
+    """Is the desktop portal's "choose what to share" box open?"""
+    from . import kwinbus
+    try:
+        return bool(kwinbus.script("for (const w of workspace.stackingOrder) "
+                                   "if (/portal/i.test(w.resourceClass) && /Shar/i.test(w.caption)) out('y');"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def restart_for_pick():
+    """Close OBS (not recording), forget the Discord-stream window choice, start it: the share box opens.
+    OBS's "Reload" button on a PipeWire capture only reconnects PipeWire and never asks the portal again, and KDE
+    does not restore WINDOW captures across OBS starts, so a fresh start is the only way to get the share box."""
+    run(["pkill", "-TERM", "-x", "obs"])
+    for _ in range(40):
+        if run(["pgrep", "-x", "obs"]).returncode != 0:
+            break
+        time.sleep(0.5)
+
+    def change(d):
+        hit = False
+        for src in d.get("sources", []):
+            if src.get("name") == FRIEND:
+                src.setdefault("settings", {})["RestoreToken"] = ""
+                hit = True
+        return hit
+    _edit_scene_file(change)
+    o = connect(start=True)
+    for _ in range(20):
+        if share_dialog_open():
+            break
+        time.sleep(0.5)
+    return o
+
+
+def _source_matches(o, scene, item_id, win, others=()):
+    """Does the capture show that window? (same shape, give or take its title bar). Also False when the capture is
+    closer in size to another Discord window (the main one): that showed ALL of Discord in the corner."""
     tr = o.call("GetSceneItemTransform", {"sceneName": scene, "sceneItemId": item_id})["sceneItemTransform"]
     sw, sh = tr.get("sourceWidth") or 0, tr.get("sourceHeight") or 0
     if not (sw and sh and win and win["w"] and win["h"]):
         return False
+    off = lambda w: abs(sw - w["w"]) + abs(sh - w["h"])          # noqa: E731
+    if any(w["id"] != win["id"] and w["w"] and off(w) < off(win) for w in others):
+        return False
     return abs(sw / sh - win["w"] / win["h"]) / (win["w"] / win["h"]) < 0.06
+
+
+def _bring_in_then_record(app, who, corner, size, scene, action):
+    """Recording WITH the stream: set the stream up first (that may restart OBS for the window pick,
+    which can't happen mid-recording), then start recording whatever happened, and say so."""
+    try:
+        _bring_in(app, who, corner, size, scene, action)
+    finally:
+        r = record("start")
+        app.say((r or {}).get("say") or "I couldn't start the recording")
 
 
 def _bring_in(app, who, corner, size, scene, action):
@@ -510,6 +678,7 @@ def _bring_in(app, who, corner, size, scene, action):
         wins = []
     if not wins:
         return say("Discord isn't open, so I can't get the stream.")
+    theirs = active_window()                               # give focus back here when done
     pops = popouts(wins)
     if not pops:
         goal = (f"In Discord (the {wins[0]['cls'].title()} app), pop {whose} (a screen share / Go Live stream) out "
@@ -524,23 +693,43 @@ def _bring_in(app, who, corner, size, scene, action):
             return say(f"I couldn't pop {whose} out of Discord. Is someone streaming in your call? "
                        + (last.split(":", 1)[-1].strip()[:160] if code else ""))
     win = pops[-1]
+    tuck_away(win["id"], theirs)
     o = connect(start=True)
     try:
         it, new = friend_source(o, scene)
         iid = it["sceneItemId"]
+        cw = o.call("GetVideoSettings")["baseWidth"]       # park it off the canvas while checking which window
+        park = {"sceneName": scene, "sceneItemId": iid,    # it shows (place() moves it in)
+                "sceneItemTransform": {"positionX": cw * 4, "positionY": 0}}
+        o.call("SetSceneItemTransform", park)
         o.call("SetSceneItemEnabled", {"sceneName": scene, "sceneItemId": iid, "sceneItemEnabled": True})
         time.sleep(2.5)                                    # the capture restarts from its saved window choice
-        if new or action == "pick" or not _source_matches(o, scene, iid, win):
-            o.call("PressInputPropertiesButton", {"inputName": FRIEND, "propertyName": "Reload"})
-            time.sleep(1.5)
-            goal = (f"The system's screen-share box (\"choose what to share\") is open because OBS asked for it. "
-                    f"Pick the WINDOW titled \"{win['caption']}\" (the Discord pop-out with the stream; not the main "
-                    "Discord window, not a whole screen) and press Share / OK. Do nothing else.")
-            _drive(goal, "all", steps=12, timeout=90)
-            time.sleep(2.5)
-            if not _source_matches(o, scene, iid, win):
-                say("I couldn't be sure OBS picked the right window. If it's wrong, pick the Discord pop-out in the "
-                    "box, or say pick the Discord stream again.")
+        if new or action == "pick" or not _source_matches(o, scene, iid, win, discord_windows()):
+            # The share box only opens when OBS starts (see restart_for_pick), and the user picks the window
+            # themselves: a click helper waited forever while they were busy, and the main Discord window is easy
+            # to pick by mistake, so the result is checked below.
+            if not share_dialog_open():
+                if o.call("GetRecordStatus")["outputActive"] or o.call("GetStreamStatus")["outputActive"]:
+                    o.call("SetSceneItemEnabled", {"sceneName": scene, "sceneItemId": iid, "sceneItemEnabled": False})
+                    return say(f"OBS needs a fresh start to pick {whose}, and it's recording or live right now. "
+                               "Stop it first, then ask again.")
+                o.close()
+                o = restart_for_pick()
+                scene = current_scene(o)
+                iid = friend_source(o, scene)[0]["sceneItemId"]
+                park.update(sceneName=scene, sceneItemId=iid)
+            say(f"In the share box, pick the window called {win['caption']}, not the main Discord window.")
+            end = time.time() + 180
+            while share_dialog_open() and time.time() < end:
+                time.sleep(1)
+            tuck_away(win["id"], theirs)
+            o.call("SetSceneItemTransform", park)
+            o.call("SetSceneItemEnabled", {"sceneName": scene, "sceneItemId": iid, "sceneItemEnabled": True})
+            time.sleep(2.0)
+            if not _source_matches(o, scene, iid, win, discord_windows()):
+                o.call("SetSceneItemEnabled", {"sceneName": scene, "sceneItemId": iid, "sceneItemEnabled": False})
+                return say(f"That wasn't the {win['caption']} window, so I hid it. Say add the Discord stream again "
+                           "to pick once more.")
         time.sleep(1.0)                                    # Discord's hover controls fade before measuring bars
         cut, (c, bw, _) = place(o, scene, iid, corner, size)
         rec = o.call("GetRecordStatus")["outputActive"]
@@ -564,7 +753,7 @@ def _bring_in(app, who, corner, size, scene, action):
       action="add | pick | move | fit | remove", who="optional friend's name",
       corner="top left | top right | bottom left | bottom right (only if the user said)",
       size="optional: third (default) | quarter | half | a percent of the screen width")
-def obs_discord_stream(app, action="add", who="", corner="", size="", **_):
+def obs_discord_stream(app, action="add", who="", corner="", size="", record=False, **_):
     action = (action or "add").lower()
     whose = f"{who}'s stream" if who else "the Discord stream"
     Whose = whose[0].upper() + whose[1:]
@@ -599,7 +788,8 @@ def obs_discord_stream(app, action="add", who="", corner="", size="", **_):
         live = o.call("GetStreamStatus")["outputActive"]
 
         def go():
-            threading.Thread(target=_bring_in, args=(app, who, c, s, scene, action), daemon=True).start()
+            threading.Thread(target=_bring_in_then_record if record else _bring_in,
+                             args=(app, who, c, s, scene, action), daemon=True).start()
             return ok("Getting it")
         if live:
             app.loop.call_soon_threadsafe(lambda: app.ask_user(
@@ -624,6 +814,7 @@ def record(action):
             if action == "start":
                 if on:
                     return ok("Already recording")
+                hide_stale_friend(o)
                 o.call("StartRecord")
                 return ok("Recording")
             if not on:
