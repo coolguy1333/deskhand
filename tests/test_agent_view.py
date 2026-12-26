@@ -126,8 +126,43 @@ class Render(unittest.TestCase):
         img = slots[0][0]
         self.assertEqual(len(slots), img.rows)
         self.assertEqual(own[lines.index(slots[0])], ("img", img))
-        self.assertTrue(img.seq(0, img.rows - 1).startswith("\033_Ga=T,f=100"))
-        self.assertIn(f"r=2,", img.seq(3, 4))                               # a band of two rows
+        self.assertTrue(img.seq(0, img.rows - 1).startswith(f"\033_Ga=t,f=100,i={img.kid},"))
+        band = img.place(3, 4)                                              # a band of two rows, no upload
+        self.assertIn("r=2,", band)
+        self.assertIn(f"y={round(3 * img.ch)},", band)
+        self.assertNotIn("f=100", band)
+
+    def test_scrolling_a_picture_never_deletes_or_resends_it(self):
+        """Flicker: every wheel step deleted all pictures (a=d,d=A) and sent a new crop; now it is uploaded
+        once and only its placement moves (same placement id = replaced in place, no blank frame)."""
+        v = view(images=True)
+        v.t.add(tool("t1", "Read", {"file_path": "/tmp/x.png"}))
+        v.t.add(result("t1", [{"type": "image", "source": {"type": "base64", "data": png(800, 400)}}]))
+        lines, _ = v.t.rows()
+        S = v.S
+        S.tty, S.desk, S.rows = True, False, 30
+        out = io.StringIO()
+        real, vv.sys.stdout = vv.sys.stdout, out
+        try:
+            frames = []
+            for off in range(0, 8):
+                out.seek(0), out.truncate()
+                S.draw((["text"] * 10 + lines)[off:off + S.rows])
+                frames.append(out.getvalue())
+        finally:
+            vv.sys.stdout = real
+        allout = "".join(frames)
+        self.assertEqual(allout.count("a=t,"), 1)                          # uploaded once
+        self.assertNotIn("d=A", allout)
+        self.assertTrue(all("a=p," in f for f in frames[1:]))              # moved every step
+        self.assertNotIn("d=i", allout)                                    # still on screen: never removed
+        out.seek(0), out.truncate()
+        vv.sys.stdout = out
+        try:
+            S.draw(["text"] * S.rows)                                      # scrolled away: placement removed
+        finally:
+            vv.sys.stdout = real
+        self.assertIn("a=d,d=i,", out.getvalue())
 
     def test_no_picture_support_gives_a_line(self):
         v = view(images=False)

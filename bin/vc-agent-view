@@ -321,36 +321,53 @@ def image_size(raw):
 
 class Img:
     """A picture in the conversation: `rows` terminal rows tall. Drawn with the kitty graphics protocol (Konsole and
-    kitty understand it); when only part of it is on screen, just that band is sent."""
+    kitty understand it). The picture is sent to the terminal ONCE (its own image id); scrolling only moves its
+    placement and picks the visible band with a source rectangle, so nothing is deleted and re-sent per step (that
+    blanked the pictures for a frame on every wheel step = flicker)."""
+
+    _ids = iter(range(1, 1 << 30))
 
     def __init__(self, no, raw, cols, rows, indent, cw, ch, iw, ih):
         self.no, self.raw, self.cols, self.rows, self.indent = no, raw, cols, rows, indent
         self.cw, self.ch, self.iw, self.ih = cw, ch, iw, ih
-        self.im, self.bands = None, {}
+        self.kid = next(Img._ids)
+        self.im, self.b64 = None, None
 
-    def seq(self, k0, k1):
-        """The escape sequence that draws rows k0..k1 (inclusive) at the cursor."""
-        if (k0, k1) not in self.bands:
+    def _scaled(self):
+        if self.im is None:
             from PIL import Image
-            if self.im is None:
-                im = Image.open(io.BytesIO(self.raw))
-                im.load()
-                px = (max(1, int(self.cols * self.cw)), max(1, int(self.rows * self.ch)))
-                self.im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB").resize(px, Image.LANCZOS)
-            top, bot = round(k0 * self.ch), min(self.im.size[1], round((k1 + 1) * self.ch))
-            top = min(top, self.im.size[1] - 1)
+            im = Image.open(io.BytesIO(self.raw))
+            im.load()
+            px = (max(1, int(self.cols * self.cw)), max(1, int(self.rows * self.ch)))
+            self.im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB").resize(px, Image.LANCZOS)
+        return self.im
+
+    def send(self):
+        """The escape sequence that uploads the whole (scaled) picture under its id, without showing it."""
+        if self.b64 is None:
             buf = io.BytesIO()
-            self.im.crop((0, top, self.im.size[0], max(top + 1, bot))).save(buf, "PNG", compress_level=1)
-            if len(self.bands) > 6:
-                self.bands.clear()
-            self.bands[(k0, k1)] = base64.b64encode(buf.getvalue()).decode()
-        d = self.bands[(k0, k1)]
+            self._scaled().save(buf, "PNG", compress_level=1)
+            self.b64 = base64.b64encode(buf.getvalue()).decode()
+        d = self.b64
         parts = [d[i:i + 4096] for i in range(0, len(d), 4096)] or [""]
-        s = ""
-        for i, c in enumerate(parts):
-            ctl = f"a=T,f=100,q=2,C=1,c={self.cols},r={k1 - k0 + 1}," if i == 0 else ""
-            s += f"\033_G{ctl}m={1 if i < len(parts) - 1 else 0};{c}\033\\"
-        return s
+        return "".join(f"\033_G{f'a=t,f=100,i={self.kid},q=2,' if i == 0 else ''}m={1 if i < len(parts) - 1 else 0};{c}\033\\"
+                       for i, c in enumerate(parts))
+
+    def place(self, k0, k1, pid=1):
+        """Show rows k0..k1 (inclusive) at the cursor. Placing again with the same pid moves/replaces it in place."""
+        im = self._scaled()
+        top = min(round(k0 * self.ch), im.size[1] - 1)
+        bot = max(top + 1, min(im.size[1], round((k1 + 1) * self.ch)))
+        return (f"\033_Ga=p,i={self.kid},p={pid},x=0,y={top},w={im.size[0]},h={bot - top},"
+                f"c={self.cols},r={k1 - k0 + 1},C=1,q=2\033\\")
+
+    def unplace(self, pid=1):
+        """Remove that placement (the picture's data stays in the terminal for when it scrolls back)."""
+        return f"\033_Ga=d,d=i,i={self.kid},p={pid},q=2\033\\"
+
+    def seq(self, k0, k1, pid=1):
+        """Upload + show rows k0..k1 in one go (for a terminal that hasn't got the picture yet)."""
+        return self.send() + self.place(k0, k1, pid)
 
 
 # ── the screen: a full-screen frame, redrawn only where it changed ───────────────────────────────────────────────
@@ -360,7 +377,8 @@ class Screen:
         self.lock = threading.RLock()
         self.desk = desk
         self.tty = sys.stdout.isatty()
-        self.prev, self.prev_places = None, None
+        self.prev, self.prev_places = None, {}
+        self.sent = {}                          # image id -> Img already uploaded to the terminal
         self.mouse_on = True
         self.size()
         self.images = (self.tty and not desk and os.environ.get("VC_VIEW_IMAGES", "1") != "0"
@@ -417,26 +435,41 @@ class Screen:
                     y = y1 + 1
                 else:
                     y += 1
-            pkey = [(id(i), i.cols, i.rows, k0, k1, y) for i, k0, k1, y in places]
-            redo = pkey != self.prev_places or self.prev is None
+            # placements this frame: (image id, placement id) -> where; a picture shown twice gets pid 2, 3, ...
+            now, seen = {}, {}
+            for img, k0, k1, y in places:
+                seen[img.kid] = seen.get(img.kid, 0) + 1
+                now[(img.kid, seen[img.kid])] = (img, k0, k1, y)
+            full = self.prev is None
             out = ["\033[?2026h\033[?25l"]
-            if self.prev is None:
+            if full:
                 out.append("\033[2J")
-            if redo:
-                out.append("\033_Ga=d,d=A\033\\")
+                if len(self.sent) > 40:         # a full redraw is the moment to free pictures no longer in use
+                    out.append("\033_Ga=d,d=A,q=2\033\\")
+                    self.sent.clear()
+            for (kid, pid), (img, *_rest) in self.prev_places.items():
+                if (kid, pid) not in now:
+                    out.append(img.unplace(pid))
             keys = []
             for y, it in enumerate(lines):
                 key = it if isinstance(it, str) else ("img", id(it[0]), it[1])
                 keys.append(key)
-                if self.prev is None or y >= len(self.prev) or self.prev[y] != key:
-                    out.append(f"\033[{y + 1};1H\033[2K" + (it + R if isinstance(it, str) else ""))
-            if redo:
-                for img, k0, k1, y in places:
-                    out.append(f"\033[{y + 1};{img.indent + 1}H" + img.seq(k0, k1))
+                old = None if full or y >= len(self.prev) else self.prev[y]
+                if old != key:
+                    if isinstance(it, str):
+                        out.append(f"\033[{y + 1};1H\033[2K" + it + R)
+                    elif full or isinstance(old, str) or old is None:
+                        out.append(f"\033[{y + 1};1H\033[2K")      # text was here: clear it under the picture
+            for (kid, pid), (img, k0, k1, y) in now.items():
+                if full or self.prev_places.get((kid, pid), (None,))[1:] != (k0, k1, y):
+                    if kid not in self.sent:
+                        out.append(img.send())
+                        self.sent[kid] = img
+                    out.append(f"\033[{y + 1};{img.indent + 1}H" + img.place(k0, k1, pid))
             if cursor and not self.desk:
                 out.append(f"\033[{cursor[0] + 1};{cursor[1] + 1}H\033[?25h")
             out.append("\033[?2026l")
-            self.prev, self.prev_places = keys, pkey
+            self.prev, self.prev_places = keys, now
             sys.stdout.write("".join(out))
             sys.stdout.flush()
 
