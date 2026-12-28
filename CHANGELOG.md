@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.6.4](https://github.com/coolguy1333/deskhand/compare/v1.6.3...v1.6.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* do not offer closing windows for OBS ([d943cb3](https://github.com/coolguy1333/deskhand/commit/d943cb34a81f426fc1bab289bc78344b706da9cf))
+* stop an agent's click from cutting into the user's typing ([41fe04c](https://github.com/coolguy1333/deskhand/commit/41fe04cb56c29a61a3ec2947419b278f438ce79c))
+* stop an agent's click from cutting into the user's typing ([567304c](https://github.com/coolguy1333/deskhand/commit/567304cac0cefe9bb4365f6d5a98a27b2052af21))
+
 ## [1.6.3](https://github.com/coolguy1333/deskhand/compare/v1.6.2...v1.6.3) (2026-12-28)
 
 
