@@ -61,6 +61,12 @@ A few tools talk to specific apps and say so when the app isn't there:
   Settings). "Go live" always asks yes or no first. "Add <friend>'s Discord stream" pops the stream out in
   Discord/Vesktop, captures that window, crops the black bars (bars are one exact colour in every frame; video
   never is) and puts it in a corner, top left at a third of the screen unless you say otherwise.
+- "Put Spotify in the bottom left of my recording", "add the YouTube tab top right", "add my left screen", "make it
+  smaller", "take it out": up to four windows, Firefox tabs, web pages or screens in OBS, also while it records or
+  streams. Build its small helper once with `mirror/build.sh` (Qt 6 and CMake; it lets that helper copy the picture of
+  any window). The first time, pick "Windows for OBS" in the desktop's share box and leave "don't ask again" ticked.
+- `install.sh --recording-guard` sets up a small service that puts a video back if it is deleted, or moved to the
+  trash, while OBS is still recording it (otherwise OBS doesn't notice, and all of it is gone when the recording stops).
 
 ## Requirements
 
@@ -252,6 +258,8 @@ Details for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `vc/desks.py`, `vc/desk_audio.py`, `bin/vc-desk-mute` | who is on which agent desk; keeping desks silent |
 | `bin/vc-game-wrap`, `bin/vc-unity-prefs` | Steam games on an agent desk |
 | `vc/obs.py`, `bin/vc-obs` | OBS: stream, record, friends' Discord streams (pop out, capture, crop, place) |
+| `vc/obs_windows.py`, `mirror/` | any window, tab or screen in a corner of the recording |
+| `bin/vc-recording-guard` | keeps a video that is still being recorded from being lost by a delete |
 | `panel/panel.py` | the touch panel and tray icon |
 
 Settings are in `~/.config/deskhand/`, state and logs in `~/.local/state/deskhand/`

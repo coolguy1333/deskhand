@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""vc-recording-guard: a video that is still being recorded can't be lost by deleting it.
+
+Every second: which video files does a recorder (OBS) have open for writing? Each gets a second hard link in a hidden
+folder beside it (.recording-safe: no copy, no extra space). Deleted or put in the trash meanwhile -> its name is put
+back at once and the user gets a notification. Renamed on purpose -> left alone. Recording over -> the link goes, and the file
+can be deleted like any other. Runs as the user unit vc-recording-guard.service, independent of deskhand.
+"""
+import glob
+import os
+import subprocess
+import sys
+import time
+
+RECORDERS = tuple((os.environ.get("VC_GUARD_COMM") or "obs,gpu-screen-reco").split(","))
+VIDEO = (".mp4", ".mkv", ".mov", ".flv", ".ts", ".m4v", ".webm", ".avi")
+SAFE = ".recording-safe"
+GONE = " (deleted)"
+
+
+def log(s):
+    print(s, flush=True)
+
+
+def notify(title, text):
+    if os.environ.get("VC_GUARD_QUIET"):
+        return
+    try:
+        subprocess.run(["notify-send", "-a", "Recording guard", "-i", "media-record", title, text], timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def being_recorded():
+    """-> {(device, inode): path} of the videos a recorder has open for writing."""
+    out = {}
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip() not in RECORDERS:
+                    continue
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue                                  # that process ended just now
+        for fd in fds:
+            try:                                      # one by one: OBS closes other files all the time, and one that is
+                path = os.readlink(f"/proc/{pid}/fd/{fd}").removesuffix(GONE)      # gone must not hide the recording
+                if not path.lower().endswith(VIDEO):
+                    continue
+                with open(f"/proc/{pid}/fdinfo/{fd}") as f:
+                    flags = next(int(x.split()[1], 8) for x in f if x.startswith("flags:"))
+                if flags & os.O_ACCMODE != os.O_RDONLY:
+                    st = os.stat(f"/proc/{pid}/fd/{fd}")
+                    out[st.st_dev, st.st_ino] = path
+            except (OSError, StopIteration, ValueError):
+                continue                              # closed just now
+    return out
+
+
+def same(path, key):
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino) == key
+    except OSError:
+        return False
+
+
+def trashed(folder, key):
+    """The file's place in the trash of its own drive or folder, if the user put it there (a rename, so still our inode)."""
+    d = folder
+    while True:
+        for t in glob.glob(os.path.join(glob.escape(d), ".Trash-*", "files", "*")):
+            if same(t, key):
+                return t
+        if d == "/":
+            return None
+        d = os.path.dirname(d)
+
+
+def free_name(path):
+    base, ext = os.path.splitext(path)
+    n = 2
+    while os.path.lexists(path):
+        path, n = f"{base} ({n}){ext}", n + 1
+    return path
+
+
+def put_back(link, path, key):
+    """Give the file its name again if it was deleted or trashed. -> True when it had to."""
+    if same(path, key):
+        return False
+    bin_ = trashed(os.path.dirname(path), key)
+    if not bin_ and os.stat(link).st_nlink > 1:       # it has another name: renamed on purpose
+        return False
+    path = free_name(path)
+    os.link(link, path)
+    if bin_:
+        os.unlink(bin_)
+        info = os.path.join(os.path.dirname(os.path.dirname(bin_)), "info", os.path.basename(bin_) + ".trashinfo")
+        if os.path.exists(info):
+            os.unlink(info)
+    log(f"put back: {path}")
+    return True
+
+
+def release(link, path, key):
+    """Recording over: make sure the file has its name, then drop the safety link."""
+    back = put_back(link, path, key)
+    os.unlink(link)
+    try:
+        os.rmdir(os.path.dirname(link))
+    except OSError:
+        pass                                          # another recording is still in there
+    return back
+
+
+def leftovers():
+    """Links of a guard that was cut off (PC off, crash) in the folders recordings go to."""
+    f = os.path.expanduser("~/.local/state/deskhand/recording-guard-folders")
+    try:
+        with open(f) as h:
+            folders = h.read().splitlines()
+    except OSError:
+        folders = []
+    return f, folders
+
+
+def main():
+    held, listfile, folders = {}, *leftovers()
+    now = being_recorded()
+    for d in folders:
+        for link in glob.glob(os.path.join(glob.escape(d), SAFE, "*")):
+            st = os.stat(link)
+            key = (st.st_dev, st.st_ino)
+            path = os.path.join(d, os.path.basename(link))
+            if key in now:
+                held[key] = (link, path)
+            else:
+                release(link, path, key)
+    log("watching " + ", ".join(RECORDERS))
+    while True:
+        try:
+            now = being_recorded()
+            for key, path in now.items():
+                if key in held:
+                    continue
+                d = os.path.dirname(path)
+                link = os.path.join(d, SAFE, os.path.basename(path))
+                if d not in folders:                  # noted first, so a crash can't leave a link nobody knows of
+                    folders.append(d)
+                    os.makedirs(os.path.dirname(listfile), exist_ok=True)
+                    with open(listfile, "w") as h:
+                        h.write("\n".join(folders) + "\n")
+                os.makedirs(os.path.dirname(link), exist_ok=True)
+                try:
+                    if not same(link, key):
+                        link = free_name(link)
+                        os.link(path, link)
+                except OSError as e:
+                    log(f"can't protect {path}: {e}")
+                    notify("Can't protect this recording", f"{os.path.basename(path)}: {e.strerror}")
+                    held[key] = (None, path)          # say it once
+                    continue
+                held[key] = (link, path)
+                log(f"protecting: {path}")
+            for key, (link, path) in list(held.items()):
+                if key not in now:
+                    del held[key]
+                    if link and release(link, path, key):
+                        notify("Recording kept", f"{os.path.basename(path)} was deleted while it recorded. It's back.")
+                    elif link:
+                        log(f"done: {path}")
+                elif link and put_back(link, path, key):
+                    notify("Still recording", f"{os.path.basename(path)} is being recorded, so I put it back. "
+                           "Stop the recording first if you want to delete it.")
+        except Exception as e:  # noqa: BLE001  (the guard must outlive any odd file)
+            log(f"error: {type(e).__name__}: {e}")
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

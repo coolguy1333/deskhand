@@ -33,7 +33,7 @@ jobs:
         run: |
           for f in vc/*.py panel/panel.py tests/*.py shim/ydotool bin/vc-agent-guard bin/vc-agent-view bin/vc-blank \
                    bin/vc-cursor bin/vc-desk bin/vc-desk-view bin/vc-desk-vnc bin/vc-screen bin/deskhand \
-                   bin/vc-drive bin/vc-obs bin/vc-unity-prefs kwin-hands/test/*.py; do
+                   bin/vc-drive bin/vc-obs bin/vc-unity-prefs bin/vc-recording-guard kwin-hands/test/*.py; do
             python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
           done
       - name: Unit tests
@@ -45,7 +45,7 @@ jobs:
           python3 -m unittest discover -s tests -v
       - run: |
           shellcheck install.sh bin/vc-launch bin/vc-agent-inbox tests/e2e.sh packaging/build-release.sh \
-            bin/vc-game-wrap bin/vc-desk-mute kwin-hands/build.sh kwin-hands/test/*.sh
+            bin/vc-game-wrap bin/vc-desk-mute kwin-hands/build.sh kwin-hands/test/*.sh mirror/build.sh
       - run: desktop-file-validate desktop/deskhand.desktop
 
   # The same build the release job runs, so a broken tarball or .deb can't ship
@@ -140,7 +140,7 @@ jobs:
           bsdtar -tvf "$pkg" | head -50
           for f in usr/share/deskhand/install.sh usr/share/deskhand/bin/deskhand \
                    usr/share/deskhand/bin/vc-desk usr/share/deskhand/bin/vc-screen \
-                   usr/share/deskhand/shim/ydotool usr/share/deskhand/kwin-hands/build.sh; do
+                   usr/share/deskhand/shim/ydotool usr/share/deskhand/kwin-hands/build.sh usr/share/deskhand/mirror/build.sh; do
             bsdtar -tvf "$pkg" "$f" | grep -q '^-rwxr-xr-x' || { echo "$f missing or not executable"; exit 1; }
           done
           for f in usr/share/deskhand/vc/daemon.py usr/share/deskhand/panel/panel.py \

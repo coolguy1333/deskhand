@@ -1,4 +1,5 @@
 """obs tools: going live must always ask first."""
+import os
 import unittest
 from unittest import mock
 
@@ -132,6 +133,33 @@ class Placement(unittest.TestCase):
         self.assertEqual(obs.popouts([main]), [])
         self.assertEqual(obs.popouts([main, pop]), [pop])
         self.assertEqual(obs.popouts([dict(main, caption="Discord"), pop]), [pop])
+
+
+class ClosedOBS(unittest.TestCase):
+    def test_windows_are_taken_out_and_the_rest_stays(self):
+        import json
+        import tempfile
+        item = lambda n: {"name": n, "visible": True}                      # noqa: E731
+        d = {"sources": [{"id": "scene", "name": "S", "settings": {"items": [item("Mic"), item(obs.WINDOWS), item(obs.FRIEND)]}},
+                         {"id": obs.CAPTURE_KIND, "name": obs.WINDOWS}, {"id": "x", "name": "Mic"}]}
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "s.json")
+            with open(p, "w") as f:
+                json.dump(d, f)
+            with mock.patch.object(obs, "_scene_file", lambda: p), \
+                    mock.patch.object(obs, "run", lambda *a, **k: mock.Mock(returncode=1)):
+                self.assertTrue(obs.hide_friend_in_config())
+                self.assertFalse(obs.hide_friend_in_config())
+            with open(p) as f:
+                d = json.load(f)
+        self.assertEqual([x["name"] for x in d["sources"]], ["S", "Mic"])
+        self.assertEqual([(i["name"], i["visible"]) for i in d["sources"][0]["settings"]["items"]],
+                         [("Mic", True), (obs.FRIEND, False)])
+
+    def test_places(self):
+        for said, c in (("the bottom right corner", "bottom right"), ("top middle", "top middle"), ("left side", "middle left"),
+                        ("", "top left")):
+            self.assertEqual(obs.parse_corner(said), c)
 
 
 if __name__ == "__main__":

@@ -238,6 +238,14 @@ line as bar only if ~all of it is exactly the corner colour in every one of thre
 the blended seam; `place()` uses scale-inner bounds of a fraction of the canvas, aligned to a corner.
 `bin/vc-obs` is the same from a terminal (going live needs `--user-said-yes`).
 
+`vc/obs_windows.py` (`obs_window`): windows, tabs and screens. `mirror/` is ONE hidden see-through window ("Windows for
+OBS", 4 slots of 1280x720) that shows live copies of windows by KWin id. OBS captures only that window, so the share box
+is needed once; each thing is a scene item cropped to its slot. Before a slot is used it is painted one random colour and
+OBS must show it, so a wrong pick changes nothing. A tab is opened a second time in its own Firefox window behind
+everything, with the toolbar measured and cropped off. New captures go through `OBS.call_on_frame()`: a normal request
+runs on a thread where the desktop's answer never arrives, so the share box would not open. `tidy()` (every 15 s) cleans
+up after a closed OBS or window. State: `obs-windows.json` in the state folder.
+
 ## Local fallback when Claude is out
 
 - `vc-ollama.service` (user unit, set up by `install.sh --local-model`): a private `ollama serve` on

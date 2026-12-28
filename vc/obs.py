@@ -46,6 +46,8 @@ def service_file():
 
 
 FRIEND = "Discord stream"            # the OBS source that shows a friend's Discord stream
+CAPTURE_KIND = "pipewire-screen-capture-source"
+WINDOWS = "Windows for OBS"           # the OBS source of vc/obs_windows.py
 OLD_FRIEND = os.environ.get("DESKHAND_OBS_OLD_SOURCE", "")   # optional: an existing capture to adopt and rename
 
 
@@ -195,6 +197,24 @@ class OBS:
                     raise OBSError(f"{req} failed: {st.get('comment') or st.get('code')}")
                 return m["d"].get("responseData") or {}
 
+    def call_on_frame(self, req, data=None):
+        """Like call(), but OBS runs it on its graphics thread (a SERIAL_FRAME batch). Needed for anything that
+        makes a PipeWire capture ask the desktop. A plain request runs on a Qt pool thread, GDBus then waits for the
+        portal's answer on that thread's own event loop, which nobody runs, so the share box NEVER opened while OBS
+        was running (only at its start). On the graphics thread the answer goes to the main loop and the box opens."""
+        self.n += 1
+        rid = str(self.n)
+        self._send_json({"op": 8, "d": {"requestId": rid, "haltOnFailure": True, "executionType": 1,
+                                        "requests": [{"requestType": req, "requestData": data or {}}]}})
+        while True:
+            m = self._recv_json()
+            if m.get("op") == 9 and m["d"].get("requestId") == rid:
+                res = (m["d"].get("results") or [{}])[0]
+                st = res.get("requestStatus", {})
+                if not st.get("result"):
+                    raise OBSError(f"{req} failed: {st.get('comment') or st.get('code')}")
+                return res.get("responseData") or {}
+
     def close(self):
         try:
             self._send(b"\x03\xe8", 0x8)
@@ -242,6 +262,15 @@ def find_item(o, scene, name):
     return None
 
 
+def find_items(o, scene, names):
+    """Every scene item that shows one of these sources."""
+    return [it for it in o.call("GetSceneItemList", {"sceneName": scene})["sceneItems"] if it["sourceName"] in names]
+
+
+def set_shown(o, scene, item, on):
+    o.call("SetSceneItemEnabled", {"sceneName": scene, "sceneItemId": item, "sceneItemEnabled": bool(on)})
+
+
 def _scene_file():
     """The saved scene collection OBS opens with."""
     try:
@@ -266,6 +295,9 @@ def _edit_scene_file(change):
         return False
     with open(path + ".deskhand-tmp", "w") as f:
         json.dump(d, f, indent=4)
+    if run(["pgrep", "-x", "obs"]).returncode == 0:             # opened this very second: leave its file alone
+        os.unlink(path + ".deskhand-tmp")
+        return False
     os.replace(path + ".deskhand-tmp", path)
     return True
 
@@ -273,15 +305,23 @@ def _edit_scene_file(change):
 def hide_friend_in_config():
     """OBS closed (pgrep, not obs_running: that also counts a launch still starting): mark the Discord-stream capture
     hidden in the saved scene collection, so OBS never opens showing whatever window it last captured (it once
-    opened recording the WHOLE Discord window)."""
+    opened recording the WHOLE Discord window). The windows of vc/obs_windows.py are taken out: left in, OBS would ask
+    for their window at every start."""
     if run(["pgrep", "-x", "obs"]).returncode == 0:
         return False
 
     def change(d):
-        changed = False
-        for src in d.get("sources", []):
+        ours = (WINDOWS, WINDOWS + " (new)")
+        left = [x for x in d.get("sources", []) if x.get("name") not in ours]
+        changed = len(left) != len(d.get("sources", []))
+        d["sources"] = left
+        for src in left:
             if src.get("id") != "scene":
                 continue
+            items = src.get("settings", {}).get("items", [])
+            if any(it.get("name") in ours for it in items):
+                src["settings"]["items"] = [it for it in items if it.get("name") not in ours]
+                changed = True
             for it in src.get("settings", {}).get("items", []):
                 if it.get("name") and it.get("name") in (FRIEND, OLD_FRIEND) and it.get("visible"):
                     it["visible"] = False
@@ -421,15 +461,21 @@ def obs_stream(app, action="start", **_):
 VC_DRIVE = os.path.join(config.ROOT, "bin", "vc-drive")
 VC_SCREEN = os.path.join(config.ROOT, "bin", "vc-screen")
 DISCORD_CLASSES = ("vesktop", "discord", "equibop", "webcord", "armcord")
-CORNERS = {"top left": 5, "top right": 6, "bottom left": 9, "bottom right": 10}   # OBS alignment bits
+CORNERS = {"top left": 5, "top right": 6, "bottom left": 9, "bottom right": 10,   # OBS alignment bits
+           "top middle": 4, "bottom middle": 8, "middle left": 1, "middle right": 2, "middle": 0}
+SPOTS = ("top left", "top right", "bottom left", "bottom right")   # where something goes when no place is named
+_adding = threading.Lock()          # one add at a time (it may wait for the user to pick a window)
 MARGIN = 20
 
 
 def parse_corner(s):
+    """'the bottom right corner' / 'top middle' / 'left side' -> a key of CORNERS (default top left)."""
     s = re.sub(r"[^a-z ]", " ", (s or "").lower())
-    v = "bottom" if re.search(r"\b(bottom|lower|down)\b", s) else "top"
-    h = "right" if re.search(r"\bright\b", s) else "left"
-    return f"{v} {h}"
+    v = "bottom" if re.search(r"\b(bottom|lower|down)\b", s) else "top" if re.search(r"\b(top|upper|up)\b", s) else ""
+    h = "right" if re.search(r"\bright\b", s) else "left" if re.search(r"\bleft\b", s) else ""
+    if re.search(r"\b(middle|center|centre|centered|side)\b", s):
+        return f"{v} middle" if v and not h else f"middle {h}" if h and not v else f"{v} {h}" if v else "middle"
+    return f"{v or 'top'} {h or 'left'}"
 
 
 def parse_size(s):
@@ -574,8 +620,8 @@ def place(o, scene, item_id, corner="top left", size=1 / 3, crop=True):
         cut = (round(l * sx), round(t * sy), round(r * sx), round(b * sy))
     corner = corner if corner in CORNERS else "top left"
     bw, bh = round(cw * size), round(ch * size)
-    x = MARGIN if "left" in corner else cw - MARGIN
-    y = MARGIN if "top" in corner else ch - MARGIN
+    x = MARGIN if "left" in corner else cw - MARGIN if "right" in corner else cw / 2
+    y = MARGIN if "top" in corner else ch - MARGIN if "bottom" in corner else ch / 2
     o.call("SetSceneItemTransform", {"sceneName": scene, "sceneItemId": item_id, "sceneItemTransform": {
         "cropLeft": cut[0], "cropTop": cut[1], "cropRight": cut[2], "cropBottom": cut[3],
         "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsWidth": bw, "boundsHeight": bh,
@@ -594,19 +640,98 @@ def active_window():
     return out[0] if out else ""
 
 
-def tuck_away(win_id, back_to=""):
-    """Keep the stream pop-out BEHIND the user's windows (it must never sit in front of their stuff) and give focus
-    back to the window they were in. Not minimised: a minimised window stops drawing, so OBS would freeze.
-    -> True when KWin found the pop-out."""
+def tuck_away(win_id, back_to="", size=None):
+    """Keep a captured window BEHIND the user's windows (it must never sit in front of their stuff) and give focus back
+    to the window they were in. Not minimised: a minimised window stops drawing, so OBS would freeze.
+    size (w, h): one of our own hidden windows: that exact size (KWin first cuts a new window down to the screen; the part
+    past the edge is captured like the rest), and out of the taskbar. -> True when KWin found the window."""
     from . import kwinbus
     js = ("let hit = false; for (const w of workspace.windowList()) { const id = String(w.internalId); "
-          "if (id === %r) { w.keepAbove = false; w.keepBelow = true; hit = true; } } "
+          "if (id === %r) { w.keepAbove = false; w.keepBelow = true; hit = true; const g = w.frameGeometry, s = %s; "
+          "if (s) w.skipTaskbar = w.skipSwitcher = w.skipPager = true; if (s && (g.width !== s[0] || g.height !== s[1])) "
+          "w.frameGeometry = {x: g.x, y: g.y, width: s[0], height: s[1]}; } } "
           "for (const w of workspace.windowList()) { if (String(w.internalId) === %r && !w.minimized) "
-          "{ workspace.activeWindow = w; } } out(hit ? 'ok' : 'none');" % (win_id, back_to))
+          "{ workspace.activeWindow = w; } } out(hit ? 'ok' : 'none');"
+          % (win_id, json.dumps(size), back_to))
     try:
         return kwinbus.script(js) == ["ok"]
     except Exception:  # noqa: BLE001
         return False
+
+
+def pickable(win_id, on=True):
+    """The share picker only lists taskbar windows: show our hidden window to it while OBS picks (on=True),
+    then hide it from the taskbar/switcher again. """
+    from . import kwinbus
+    v = "false" if on else "true"
+    try:
+        kwinbus.script("for (const w of workspace.windowList()) if (String(w.internalId) === %r) "
+                       "{ w.skipTaskbar = %s; w.skipSwitcher = %s; w.skipPager = %s; }" % (win_id, v, v, v))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def tuck_away_focus(back_to):
+    """Only the second half of tuck_away: focus back to the window the user was in."""
+    tuck_away("", back_to)
+
+
+def norm(s):
+    return re.sub(r"[\W_]+", "", (s or "").lower())
+
+
+def match_name(who, names):
+    """How well what the user said fits one of these names: 4 same, 3 starts with, 2 contains, 0 no."""
+    w, best = norm(who), 0
+    for n in map(norm, names):
+        if w and n:
+            best = max(best, 4 if n == w else 3 if n.startswith(w) or w.startswith(n) else 2 if w in n or n in w else 0)
+    return best
+
+
+def size_words(f):
+    for v, w in ((1 / 3, "a third"), (0.25, "a quarter"), (0.5, "half"), (0.2, "a fifth"), (0.4, "two fifths")):
+        if abs(f - v) < 0.004:
+            return w
+    return f"{round(f * 100)} percent"
+
+
+def and_list(xs):
+    xs = [str(x) for x in xs]
+    return " and ".join(xs) if len(xs) < 3 else ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+def free_corner(taken):
+    return next((c for c in SPOTS if c not in taken), "middle")
+
+
+def _park(o, scene, item):
+    """Enabled but far off the canvas: PipeWire only sends pictures to a source that is being shown."""
+    cw = o.call("GetVideoSettings")["baseWidth"]
+    o.call("SetSceneItemTransform", {"sceneName": scene, "sceneItemId": item,
+                                     "sceneItemTransform": {"positionX": cw * 4, "positionY": 0}})
+    set_shown(o, scene, item, True)
+
+
+def _wait_for_pick(app, win, theirs):
+    pickable(win["id"], True)
+    app.say(f"In the share box, pick the window called {win['caption']} and leave the "
+            "don't-ask-again box ticked. That's needed just this once.")
+    end = time.time() + 180
+    while share_dialog_open() and time.time() < end:
+        time.sleep(0.5)
+    pickable(win["id"], False)
+    tuck_away(win["id"], theirs)
+    return not share_dialog_open()
+
+
+def friend_corner(o, scene):
+    """Where the friend's stream is, or None when it isn't showing."""
+    it = find_item(o, scene, FRIEND)
+    if not it or not it["sceneItemEnabled"]:
+        return None
+    tr = o.call("GetSceneItemTransform", {"sceneName": scene, "sceneItemId": it["sceneItemId"]})["sceneItemTransform"]
+    return {v: k for k, v in CORNERS.items()}.get(tr.get("alignment"))
 
 
 def share_dialog_open():
@@ -668,7 +793,12 @@ def _bring_in_then_record(app, who, corner, size, scene, action):
         app.say((r or {}).get("say") or "I couldn't start the recording")
 
 
-def _bring_in(app, who, corner, size, scene, action):
+def _bring_in(app, *a):
+    with _adding:
+        _bring_in_one(app, *a)
+
+
+def _bring_in_one(app, who, corner, size, scene, action):
     """Pop out -> capture -> crop -> corner. Runs in its own thread; speaks how it went."""
     whose = f"{who}'s stream" if who else "the stream"
     say = lambda s: app.say(s)                                     # noqa: E731

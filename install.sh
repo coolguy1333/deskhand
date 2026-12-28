@@ -11,6 +11,7 @@
 #                                (~340 MB) in ~/.local/share/deskhand/tts
 #   ./install.sh --local-model   also set up the offline fallback: a private ollama on :11435 (needs ollama
 #                                installed) and pull the local model (qwen3.5:9b, ~6.6 GB)
+#   ./install.sh --recording-guard  also run a small service that undoes deleting a video while OBS still records it
 #   ./install.sh --no-hotscribe  don't touch hotscribe's config (you wire the typing command yourself)
 #   ./install.sh --no-autostart  don't start deskhand at login
 #   ./install.sh --check         only check what is installed and what is missing
@@ -46,12 +47,13 @@ say()  { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-mode=install inplace=0 tts=0 localmodel=0 hotscribe=1 autostart=1
+mode=install inplace=0 tts=0 localmodel=0 hotscribe=1 autostart=1 guard=0
 for arg in "$@"; do
   case $arg in
     --in-place) inplace=1 ;;
     --tts) tts=1 ;;
     --local-model) localmodel=1 ;;
+    --recording-guard) guard=1 ;;
     --no-hotscribe) hotscribe=0 ;;
     --no-autostart) autostart=0 ;;
     --check) mode=check ;;
@@ -205,7 +207,7 @@ install_app() {
     # a clean copy: what the release ships, nothing left over from an older version
     local tmp
     tmp=$(mktemp -d "$DATA_DIR/app.new.XXXXXX")
-    cp -a "$SRC/bin" "$SRC/vc" "$SRC/panel" "$SRC/shim" "$SRC/systemd" "$SRC/desktop" "$SRC/examples" \
+    cp -a "$SRC/bin" "$SRC/vc" "$SRC/panel" "$SRC/shim" "$SRC/kwin-hands" "$SRC/mirror" "$SRC/systemd" "$SRC/desktop" "$SRC/examples" \
           "$SRC/install.sh" "$SRC/VERSION" "$SRC/README.md" "$SRC/LICENSE" "$tmp/"
     [[ -d $SRC/docs ]] && cp -a "$SRC/docs" "$tmp/"
     rm -rf "$APP.old"
@@ -234,6 +236,12 @@ install_app() {
   [[ $hotscribe == 1 ]] && hotscribe_hook
   [[ $tts == 1 ]] && setup_tts
   [[ $localmodel == 1 ]] && setup_local_model
+  # (asked for now, or set up earlier: keep its path right)
+  if [[ $guard == 1 || -f $UNIT_DIR/vc-recording-guard.service ]]; then
+    sed "s|@APP@|$APP|" "$APP/systemd/vc-recording-guard.service" > "$UNIT_DIR/vc-recording-guard.service"
+    systemctl --user daemon-reload 2>/dev/null || true
+    [[ $guard == 0 ]] || systemctl --user enable --now vc-recording-guard.service
+  fi
   say ""
   check || warn "some required programs are missing (above); deskhand won't fully work until they are installed"
   say ""
@@ -247,10 +255,12 @@ install_app() {
 uninstall_app() {
   systemctl --user stop deskhand.service 2>/dev/null || true
   systemctl --user disable --now vc-ollama.service 2>/dev/null || true
-  rm -f "$UNIT_DIR/deskhand.service" "$UNIT_DIR/vc-ollama.service" "$AUTOSTART" "$MENU"
+  systemctl --user disable --now vc-recording-guard.service 2>/dev/null || true
+  rm -f "$UNIT_DIR/deskhand.service" "$UNIT_DIR/vc-ollama.service" "$UNIT_DIR/vc-recording-guard.service" "$AUTOSTART" "$MENU"
   if [[ -L $BIN_DIR/deskhand ]]; then rm -f "$BIN_DIR/deskhand"; fi
   systemctl --user daemon-reload 2>/dev/null || true
   hotscribe_unhook
+  rm -f "$XDG_DATA_HOME/applications/vc-window-mirror.desktop" "$DATA_DIR/mirror/vc-window-mirror"
   if [[ $APP == "$DATA_DIR/app" && -d $APP ]]; then rm -rf "$APP"; fi
   say "removed. Settings ($CONFIG_DIR), state (~/.local/state/deskhand) and voices ($DATA_DIR) were kept."
 }
