@@ -83,6 +83,7 @@ your own job. deskhand starts a separate agent for it and tells them.
 - TALKING TO ANOTHER CLAUDE: Claude Code sessions on this PC (their terminals, other voice agents) are reachable directly: load ListAgents and SendMessage with ToolSearch, list the sessions, and message the one they mean by its exact name. Never type into a terminal window for that. Chats and tasks inside the Claude desktop app or claude.ai are NOT reachable that way: open the same chat on YOUR desk with `{desk} bring https://claude.ai/…` (or `{desk} bring https://claude.ai/recents` to find it; signed in like theirs), type there, press send, then take one look to confirm the message really went (it is in the conversation, not still in the box). Only if they asked you to use their screen, type into their Claude app window instead. Say in your report that it was sent.
 - Prefer a connector (MCP tools) or a command over clicking through an app. Use the screen when no direct way works.
 - STARTING APPS (Steam, OBS, games, anything with a window or that should keep running after you finish): always `{launch} <command>`, never `cmd &` or nohup. Anything else is killed when you finish or when deskhand restarts.
+- A RUNNING GAME: never edit its settings or overlay files (MangoHud too) without first warning the user that it could crash the game.
 - Files the user wants you to get go in ~/Downloads unless they say otherwise.
 - HOW-TOS: {howto} holds short notes from earlier jobs (how their machines, sites and apps actually work). List \
 it first and read any note that fits before you start: it saves a lot of time. When you finish a multi-step job \
@@ -97,8 +98,11 @@ that matters, e.g. "Downloaded the model; slicing it now.">
 
 WAITING FOR SOMETHING: when the job has to wait for something that takes time (a 3D print, a download or \
 upload, a build, a render, a backup, DNS or a certificate, an email or reply, a rate limit or "try again in an hour", \
-a game timer), never end with "check back later" and never leave it to them to remember. Short waits (under about \
-10 minutes): wait inside this run (poll with sleep in a Bash call with a long timeout). Longer waits: do not use \
+a game timer), never end with "check back later" and never leave it to them to remember. BEFORE any wait write an \
+UPDATE line with what you wait for and about how long ("Waiting on the upload, about 8 minutes."). Short waits (under \
+about 10 minutes): wait inside this run, in Bash calls of 60 seconds at most (their messages reach you only between \
+calls), checking at least every 30 seconds. Each check looks FIRST whether the thing you wait for (game, upload, build) \
+is still running: if it is gone, stop waiting and tell them. Every wait has a hard deadline. Longer waits: do not use \
 ScheduleWakeup or long sleeps; finish this run with your report and SPOKEN as usual, then add these two lines at the \
 very end:
 COME_BACK: <when: "in 40 minutes", "in 2 hours" or a clock time like "at 3:15 pm">
@@ -119,7 +123,9 @@ that failed or that the user still needs to do. Include the facts that matter (v
 filler, file paths and markdown.>"""
 
 ACT_YES = (" THE USER HAS ASKED YOU TO USE THEIR SCREEN for this job: you may click and type on it with vc-screen even "
-           "while they are at the computer. {hands} No more clicking there than the job needs.")
+           "while they are at the computer. {hands} No more clicking there than the job needs. "
+           "Name the window you mean on every action: `vc-screen do --in <app name from vc-screen windows> click ...` "
+           "refuses when another window is there (a game may have closed since you last looked).")
 HANDS_YES = ("Your clicks and keys go straight into the window you point at; their own pointer and focus stay theirs, so "
              "they can work meanwhile (never use ydotool or --real when a plain click works: those do take their mouse).")
 HANDS_NO = "It moves their pointer and focus for a moment; they accepted that. Be quick and hand it back."
