@@ -2,6 +2,7 @@
 import os
 import struct
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -120,6 +121,7 @@ class GivesTheFocusBack(unittest.TestCase):
             return True
         for p in (mock.patch.object(borrow, "active", lambda: {"id": self.focus}),
                   mock.patch.object(borrow, "activate", activate),
+                  mock.patch.object(borrow, "new_burst", lambda: "1"), mock.patch.object(borrow.Borrow, "_watch", lambda s: None),
                   mock.patch.object(borrow, "idle_ms", lambda: 3_600_000)):       # nobody at the keyboard for an hour
             p.start()
             self.addCleanup(p.stop)
@@ -136,6 +138,40 @@ class GivesTheFocusBack(unittest.TestCase):
     def test_again_when_the_game_takes_it_late(self):
         self.desk(late=True)
         self.assertEqual((self.focus, self.given), ("users", ["users", "users"]))
+
+
+class LateFocus(unittest.TestCase):
+    def setUp(self):
+        self.focus, self.on_it = "game", False
+        d = tempfile.mkdtemp()
+
+        def activate(w):
+            self.focus = w
+            return True
+        for p in (mock.patch.object(borrow, "BURST_FILE", os.path.join(d, "last-burst")),
+                  mock.patch.object(borrow, "active", lambda: {"id": self.focus}),
+                  mock.patch.object(borrow, "activate", activate),
+                  mock.patch.object(borrow, "_over", lambda w: self.on_it)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_game_that_takes_it_a_second_later(self):
+        self.focus = "users"
+        threading.Timer(0.2, lambda: setattr(self, "focus", "game")).start()
+        borrow.give_back_late("users", "game", borrow.new_burst(), late=0.5)
+        self.assertEqual(self.focus, "users")
+
+    def test_never_during_the_next_burst(self):
+        old = borrow.new_burst()
+        time.sleep(0.001)
+        borrow.new_burst()
+        borrow.give_back_late("users", "game", old, late=0.3)
+        self.assertEqual(self.focus, "game")
+
+    def test_the_user_went_there(self):
+        self.on_it = True
+        borrow.give_back_late("users", "game", borrow.new_burst(), late=0.3)
+        self.assertEqual(self.focus, "game")
 
 
 class OwnDevices(unittest.TestCase):
