@@ -262,6 +262,7 @@ def key_names(text):
     return out
 
 
+LINGER = 0.07        # s: the pointer stays on the spot after a click in a window named with --in
 HOLD = hands.PRESS / 1000           # a slow game looks once a frame: a press shorter than one is never seen
 
 
@@ -785,6 +786,8 @@ class Session:
                 ghost(scr, gx, gy, click=True, label=doing)
                 p.click(code, 2 if "--double" in flags else 1)
                 self.clicked = True
+                if self.only:                       # a game acts on the release a frame or two later, at the place
+                    time.sleep(LINGER)              # where the pointer is THEN: map orders got lost when it left at once
             elif cmd == "drag":
                 tx, ty = to_global(scr, a[0], a[3], a[4])
                 p.button(e.BTN_LEFT, True)
