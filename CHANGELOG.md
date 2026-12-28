@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.2](https://github.com/coolguy1333/deskhand/compare/v1.7.1...v1.7.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* keep the pointer on the spot a moment after a click in a named window ([f2098a4](https://github.com/coolguy1333/deskhand/commit/f2098a419fa41d7391417c0ecebbc7f2dd9a76f7))
+* keep the pointer on the spot a moment after a click in a named window ([222b893](https://github.com/coolguy1333/deskhand/commit/222b8931ec20a888b0af485a3099a5d685d765fb))
+
 ## [1.7.1](https://github.com/coolguy1333/deskhand/compare/v1.7.0...v1.7.1) (2026-12-28)
 
 
