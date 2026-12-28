@@ -1,0 +1,8 @@
+{
+    "KPlugin": {
+        "Id": "vchands",
+        "Name": "deskhand hands",
+        "Description": "Lets deskhand agents click in a window without moving the user's pointer or focus",
+        "EnabledByDefault": true
+    }
+}
