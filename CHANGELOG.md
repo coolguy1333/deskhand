@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.0](https://github.com/coolguy1333/deskhand/compare/v1.4.0...v1.5.0) (2026-12-28)
+
+
+### Features
+
+* agents use your screen without taking your mouse or keyboard ([94346cc](https://github.com/coolguy1333/deskhand/commit/94346cc6056d105d19af459005f9660781698323))
+* agents use your screen without taking your mouse or keyboard ([d55b0d0](https://github.com/coolguy1333/deskhand/commit/d55b0d07ea5cc374d51f3740b49ba5f19ac320a1))
+
 ## [1.4.0](https://github.com/coolguy1333/deskhand/compare/v1.3.3...v1.4.0) (2026-12-26)
 
 
