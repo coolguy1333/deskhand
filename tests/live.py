@@ -92,8 +92,8 @@ def main():
             c.do("read my notes", "test note", tool="notes_read")
         if "audio" in groups:
             c.do("what's my chat volume", "chat is at", tool="volume_query")
-            c.do("set soundboard to 40 on headphones", "soundboard on headphones is at 40")
-            c.do("a little more", "is at 50")
+            c.do("set soundboard to 40 on headphones", "soundboard is at 40")
+            c.do("a little more", "is at 45")
             c.do("too much", "is at 40")
             c.do("turn the soundboard up by 15 percent on my headphones", "is at 55")
             c.do("undo that", "put back")

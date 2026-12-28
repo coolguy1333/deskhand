@@ -2004,6 +2004,16 @@ class View:
                          (f"Copied its last reply ({len(last)} characters)", GREEN)])
 
     # ── keys ──
+    @staticmethod
+    def enter_last(buf, more):
+        """Enter pressed while dictation was still typing cut the message in two: let the typing finish first."""
+        end = time.time() + 5
+        while time.time() < end and (new := more()):
+            buf += new
+            if b"\x1b" in new or b"\x03" in new:
+                return buf
+        return buf.replace(b"\r", b"") + b"\r"
+
     def keys(self):
         import select
         fd = sys.stdin.fileno()
@@ -2014,7 +2024,7 @@ class View:
         new[6][termios.VMIN], new[6][termios.VTIME] = 1, 0
         termios.tcsetattr(fd, termios.TCSADRAIN, new)
         try:
-            buf = b""
+            buf, burst = b"", []
             while True:
                 if not select.select([fd], [], [], 0.5)[0]:
                     continue
@@ -2022,6 +2032,10 @@ class View:
                 if not chunk:
                     return
                 buf += chunk
+                now = time.time()
+                burst = [x for x in burst if now - x[0] < 0.25] + [(now, sum(c >= 32 for c in chunk))]
+                if chunk.count(b"\r") == 1 and b"\x1b" not in chunk and sum(n for _, n in burst) >= 10:
+                    buf = self.enter_last(buf, lambda: os.read(fd, 65536) if select.select([fd], [], [], 0.25)[0] else b"")
                 if buf == b"\x1b" and select.select([fd], [], [], 0.05)[0]:
                     buf += os.read(fd, 65536)
                 data, buf = buf.decode("utf-8", "replace"), b""

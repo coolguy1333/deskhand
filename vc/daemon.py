@@ -347,9 +347,13 @@ class App:
         self._save_timers()
 
     def cancel_timers(self, label="", kind=""):
+        said = "" if re.search(r"second|minute|hour", label, re.I) else re.sub(r"\D", "", label)    # "the 11:57 alarm"
+
         def hit(t):
             if label:
-                return label.lower() in t["label"].lower()
+                at = re.sub(r"\D", "", t.get("at") or "")
+                return label.lower() in t["label"].lower() or \
+                    bool(said and at and at in (said, said + "00") and kind in ("", t.get("kind", "timer")))
             return not kind or t.get("kind", "timer") == kind
         keep = [t for t in self.timers if not hit(t)]
         n = len(self.timers) - len(keep)
@@ -1277,7 +1281,8 @@ class App:
         elif name == "agent_tell":
             said = text if alone else part
             meant = str(args.get("message") or "").strip()
-            msg = said if not meant or meant.lower() in said.lower() else f"{said}\n(Meaning: {meant})"
+            msg = said if not meant or meant.lower() in said.lower() else \
+                meant if meant.lower().startswith(said.lower()) else f"{said}\n(Meaning: {meant})"
             args = {"message": msg, "which": str(args.get("which") or "")}
         return name, self.tidy_args(name, args, part) if name in TOOLS else args
 
