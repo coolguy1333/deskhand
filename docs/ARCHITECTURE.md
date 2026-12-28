@@ -133,7 +133,7 @@ desk, your screens), worked out from its commands; SSH aliases get display names
 - Queued messages (`<work>/inbox.txt`) show as grey `❯` rows above the input.
 - Keys: Enter = deliver after the current step; Ctrl+Enter = interrupt now (on an empty box: send the queued
   messages now, daemon op `agent_send_queued` → `Agent.send_queued_now()`); Esc = interrupt, leave a subagent or
-  close the menu; Shift+Enter = new line; ctrl+o = detailed transcript; ctrl+c clears, twice closes.
+  close the menu (held down it counts once); Shift+Enter = new line; ctrl+o = detailed transcript; ctrl+c clears, twice closes.
 - Slash commands (Tab completes): /help, /agents, /subagents, /resume, /status, /model, /effort (daemon op
   `agent_set`, from the agent's next run), /todos, /context, /cost, /usage, /image, /desk [hide], /export, /copy,
   /stop (twice within 10 s), /clear, /exit, /config. Your skills in `~/.claude/skills` are listed too and sent to
@@ -142,6 +142,8 @@ desk, your screens), worked out from its commands; SSH aliases get display names
 
 ### Permissions and the guard
 
+- An agent's `vc-screen key` is refused until it has clicked in a window (desktop shortcuts are exempt), so a key
+  never lands in whatever you have focused. `vc/pointerd.py` releases every held key when its client goes away.
 - An agent that ends with `NEEDS_PERMISSION:` / `REASON:` lines (parsed in `vc/agents.py`) is asked aloud; your
   answer resumes it.
 - `NEEDS_ANSWER:` / `OPTIONS:` / `PICK:` / `REASON:` asks something that is not yes/no (`parse_question()` gives

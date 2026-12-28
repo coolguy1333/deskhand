@@ -528,6 +528,7 @@ class Session:
     """One run of actions: one virtual device, the user's pointer read once and handed back at the end."""
 
     def __init__(self, scr):
+        self.clicked = False                # an agent picked a window in this run
         self.scr, self.p, self.home, self.touched, self.parked = scr, None, None, [], False
         self.bor = None
         self.desktop_key = False            # alt+tab, super...: meant for the desktop, not for a window
@@ -576,7 +577,7 @@ class Session:
             agent = bool(os.environ.get("VC_SCREEN_DIR"))
             if cmd == "type" and (self.bor.missed or agent and not self.bor.target) or \
                     cmd == "key" and self.bor.missed and not self.desktop_key:
-                self.end()
+                self.end(save=False)             # a refusal must not make the user's window the agent's
                 die("NOT typed: the window you were working in is gone. Click into the right one first.")
 
     def by_hand(self, what, *args, **kw):
@@ -596,7 +597,14 @@ class Session:
             save_target(wid)
         return True
 
-    def end(self):
+    def need_window(self):
+        """An agent's key goes only into a window it clicked in. An Esc meant for a game could land in the window that
+        had focus (its own Watch live) and stop the agent half way through the press."""
+        if os.environ.get("VC_SCREEN_DIR") and not self.clicked and not load_target():
+            die("NOT pressed: you have not clicked in a window yet, so this key would land in whatever the user has "
+                "focused. Click in the window you mean first (vc-screen click).")
+
+    def end(self, save=True):
         """Give the user back their window and replay what they pressed meanwhile; remember the agent's window."""
         if self.bor is None:
             return
@@ -604,7 +612,8 @@ class Session:
         try:
             b.__exit__(None, None, None)
         finally:
-            if b.after and b.after.get("id"):
+            picked = not os.environ.get("VC_SCREEN_DIR") or self.clicked or b.target or self.desktop_key
+            if save and picked and b.after and b.after.get("id"):
                 save_target(b.after["id"])
 
     def pointer(self):
@@ -661,6 +670,7 @@ class Session:
                 code = e.BTN_RIGHT if "--right" in flags else e.BTN_MIDDLE if "--middle" in flags else e.BTN_LEFT
                 ghost(scr, gx, gy, click=True, label=doing)
                 p.click(code, 2 if "--double" in flags else 1)
+                self.clicked = True
             elif cmd == "drag":
                 tx, ty = to_global(scr, a[0], a[3], a[4])
                 p.button(e.BTN_LEFT, True)
@@ -669,6 +679,7 @@ class Session:
                 p.glide(gx, gy, tx, ty, 20)
                 time.sleep(0.15)
                 p.button(e.BTN_LEFT, False)
+                self.clicked = True
                 self.last = self.acted_at = (tx, ty)
             elif cmd == "scroll":
                 p.wheel(int(float(a[3])))
@@ -684,6 +695,8 @@ class Session:
                     ks = hands.combo_keys(key_names(combo))
                 except hands.Fallback:
                     self.desktop_key = True
+                if not self.desktop_key:
+                    self.need_window()
                 done = ks and not self.real and hands.available() and self.by_hand("keys", load_target(), ks)
                 if not done:
                     self.take(cmd)

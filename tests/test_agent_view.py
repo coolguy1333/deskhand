@@ -335,6 +335,26 @@ class Keys(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertEqual(v.text, "hi")
 
+    def test_held_escape_stops_once(self):
+        """A stuck Esc sent 3746 stops in 5 minutes."""
+        from unittest import mock
+        v = view()
+        sent, clock = [], [100.0]
+        v.send = lambda *a, **k: sent.append(a)
+        with mock.patch.object(vv.time, "monotonic", lambda: clock[0]):
+            for wait in [0, 0.6] + [0.08] * 300:
+                clock[0] += wait
+                v.handle("\x1b")
+            self.assertEqual(len(sent), 1)
+            v.agent = {"status": "waiting"}               # still held when it asks something: that is not a "no"
+            clock[0] += 0.08
+            v.handle("\x1b")
+            self.assertEqual(len(sent), 1)
+            v.agent = {"status": "running"}
+            clock[0] += 2                                 # let go, pressed again later: a real second stop
+            v.handle("\x1b")
+            self.assertEqual(len(sent), 2)
+
     def test_ctrl_c_clears_then_twice_quits(self):
         v = view()
         v.text, v.pos = "abc", 3
