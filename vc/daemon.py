@@ -1277,7 +1277,8 @@ class App:
         elif name == "agent_tell":
             said = text if alone else part
             meant = str(args.get("message") or "").strip()
-            msg = said if not meant or meant.lower() in said.lower() else f"{said}\n(Meaning: {meant})"
+            msg = said if not meant or meant.lower() in said.lower() else \
+                meant if meant.lower().startswith(said.lower()) else f"{said}\n(Meaning: {meant})"
             args = {"message": msg, "which": str(args.get("which") or "")}
         return name, self.tidy_args(name, args, part) if name in TOOLS else args
 

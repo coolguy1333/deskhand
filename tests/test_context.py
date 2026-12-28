@@ -39,6 +39,20 @@ class Later(unittest.TestCase):
         self.assertFalse(tools.TOOLS["later"]["fn"](FakeApp(), request="x")["ok"])
 
 
+class Relay(unittest.TestCase):
+    def test_the_words_are_not_repeated(self):
+        app = daemon.App.__new__(daemon.App)
+        app.last, app.cfg = None, {"profiles": []}
+        said = "Tell the player to scroll the menus."
+
+        def msg(meant):
+            step = {"tool": "agent_tell", "args": {"message": meant, "which": "Player"}, "words": said}
+            return app.plan_step(step, said, None, True)[1]["message"]
+        self.assertEqual(msg(said + "\n(Meaning: some menus scroll.)"), said + "\n(Meaning: some menus scroll.)")
+        self.assertEqual(msg("Scroll the menus, please."), said + "\n(Meaning: Scroll the menus, please.)")
+        self.assertEqual(msg(said), said)
+
+
 class Ignore(unittest.TestCase):
     def test_silent(self):
         r = tools.TOOLS["ignore"]["fn"](None, why="dictation slip")
