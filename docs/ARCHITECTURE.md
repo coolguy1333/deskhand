@@ -193,6 +193,21 @@ desk, your screens), worked out from its commands; SSH aliases get display names
   `vc-blank-screen`, inside `systemd-inhibit`. Your own blankers can be listed in `extra_blank_units` so they
   count as "blanked" too. `vc-screen` takes blank windows out of captures, so agents still see under the black.
 
+### Right window, focus and mouse back
+
+Without the KWin plugin an agent borrows the real pointer and focus for a moment.
+
+- **Name the window:** `vc-screen do --in <app name or title words> click ... , key ...` (or `VC_SCREEN_IN`). Right before each
+  press it checks that this window is on top there (for keys: has the focus), which takes 1 to 2 ms. If not, it refuses,
+  names what is there and leaves out the rest of the chain. The window gets the focus before the pointer arrives and the
+  pointer stays 0.07 s after the click, because games drop clicks otherwise.
+- **Typing:** an agent looks for 0.25 s whether you type, then waits for a 0.9 s pause (at most 20 s). Your keyboard is held only
+  for the burst, and what you press meanwhile is replayed in order. The assistant's own virtual pointer is never held.
+- **Focus:** always given back, between the steps of a long chain too. `python3 -m vc.borrow late` gives it back for 1.5 s
+  more when a game takes it again. It stops at the next burst, or when your own pointer is on that window.
+- **Mouse:** goes back to where your hand left it, movement during the action included. After a hover the picture comes first.
+- `VC_SETTLE_QUIET=0.1` takes the picture sooner, which suits games.
+
 ## Fast hands (`bin/vc-drive`)
 
 Click-through work (forms, settings pages, menus, a browser game) goes to `vc-drive "<goal>"` instead of an agent
@@ -228,6 +243,18 @@ An agent whose job has to wait (a print, an upload, a build) ends with `COME_BAC
 and/or `REMIND_USER: <when> | <text>`. The daemon turns them into timers (`agent_back` resumes the SAME session
 with its todo; reminders are spoken). A report that sounds unfinished without those lines gets them inferred by a
 small Claude call. The panel shows "back at 3:15" on such an agent.
+
+### Waiting and stuck agents
+
+- Agents say what they wait for before they wait, look at least every 30 seconds whether that thing is still running, and set a
+  deadline. They do not repeat an action that changed nothing twice.
+- `vc/stall.py` looks at an agent that has shown no sign of life for 3 minutes (subagents count). Real work is never mentioned.
+  For a command that only waits, the small model gets checked facts (matching processes, age of watched files, running
+  Steam games) and says whether it waits for something that is gone. Only then is it spoken, once per silence. No answer
+  from Claude for 10 minutes is spoken too.
+- Claude Code marks a finished run as an error when auto mode could not check some of its actions.
+  `agents.unchecked_only` treats such a run as finished, asks its question, and adds a note to the report. Real errors still
+  fail, and usage limits still pause.
 
 ## OBS
 
