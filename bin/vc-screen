@@ -29,8 +29,11 @@ after an action: run the action, then Read the picture it printed. Add --no-shot
 A "change on '<screen>':" line follows the picture: how much of the screen changed and whether it changed around the
 pointer. "NOTHING changed" means the click probably missed (or the app is slow): look before trying again.
 
-The assistant has its own orange pointer. click, drag and scroll show it, borrow the real pointer for a moment
-and put it straight back where it was. `move` leaves the real pointer there (for things that need hovering).
+The assistant has its own orange pointer, and (with the KWin plugin, kwin-hands/) its own hand: click, drag, scroll,
+move, type and key go straight into the window under that point. THE USER'S pointer does not move and their window
+keeps the focus, so they can work meanwhile. Only what no window can take (a title bar, the bare desktop, shortcuts
+like alt+tab or super), or everything when the plugin is not loaded, borrows the real pointer or focus for a moment.
+If a program ignores a click twice, add --real to do it that old way.
 shot shows it in the middle of the screen it looks at, labelled "Looking", so the user can see the assistant is looking.
 It is excluded from screen capture: it is never in the pictures, so ignore nothing on its account.
 When the user is connected from another device there is one screen, called remote; any screen name then means that one.
@@ -45,7 +48,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from vc import borrow  # noqa: E402  act in the agent's window without taking theirs away
+from vc import borrow, hands  # noqa: E402  act in the agent's window without taking theirs away
 from vc import config  # noqa: E402
 
 # the window this agent last worked in: typing and keys go THERE, never to wherever the user has clicked since
@@ -125,6 +128,14 @@ def kwin(js):
             pass
 
 
+def save_target(wid):
+    try:
+        with open(TARGET, "w") as f:
+            f.write(wid)
+    except OSError:
+        pass
+
+
 def pick(scr, name):
     """The screen called name; when there is only one screen, that one whatever it was called."""
     if name in scr:
@@ -185,6 +196,15 @@ def blanked():
     return _blanked
 
 
+def locked():
+    try:
+        from vc import kwinbus
+        return bool(kwinbus.bus().get_object("org.freedesktop.ScreenSaver", "/ScreenSaver", introspect=False).GetActive(
+            dbus_interface="org.freedesktop.ScreenSaver", timeout=2))
+    except Exception:  # noqa: BLE001  nobody to ask
+        return False
+
+
 def middle(scr, name=None):
     """Desktop position of the middle of a screen: the one named, else main, else the first."""
     n = name if name in scr else "main" if "main" in scr else next(iter(scr))
@@ -205,6 +225,26 @@ def to_global(scr, name, x, y):
     if not (0 <= x <= s["pw"] and 0 <= y <= s["ph"]):
         die(f"{x:g},{y:g} is outside the {name} picture ({s['pw']}x{s['ph']})")
     return (round(s["x"] + min(x / s["f"], s["w"] - 1)), round(s["y"] + min(y / s["f"], s["h"] - 1)))
+
+
+ALIAS = {"ctrl": "LEFTCTRL", "control": "LEFTCTRL", "shift": "LEFTSHIFT", "alt": "LEFTALT", "super": "LEFTMETA",
+         "meta": "LEFTMETA", "win": "LEFTMETA", "esc": "ESC", "escape": "ESC", "return": "ENTER", "del": "DELETE",
+         "pgup": "PAGEUP", "pgdn": "PAGEDOWN", "pagedown": "PAGEDOWN", "pageup": "PAGEUP", "ins": "INSERT",
+         "space": "SPACE", "backspace": "BACKSPACE", "plus": "KPPLUS", "-": "MINUS", "=": "EQUAL", ",": "COMMA",
+         ".": "DOT", "/": "SLASH", ";": "SEMICOLON", "'": "APOSTROPHE", "[": "LEFTBRACE", "]": "RIGHTBRACE",
+         "\\": "BACKSLASH", "`": "GRAVE", "print": "SYSRQ"}
+
+
+def key_names(text):
+    """"ctrl+s" -> ["KEY_LEFTCTRL", "KEY_S"]"""
+    from evdev import ecodes as e
+    out = []
+    for part in [p for p in text.lower().replace(" ", "").split("+") if p]:
+        name = "KEY_" + ALIAS.get(part, part).upper()
+        if name not in e.ecodes:
+            die(f"I don't know the key '{part}'")
+        out.append(name)
+    return out
 
 
 class Pointer:
@@ -300,19 +340,7 @@ class Pointer:
             time.sleep(0.02)
 
     def combo(self, text):
-        e = self.e
-        alias = {"ctrl": "LEFTCTRL", "control": "LEFTCTRL", "shift": "LEFTSHIFT", "alt": "LEFTALT", "super": "LEFTMETA",
-                 "meta": "LEFTMETA", "win": "LEFTMETA", "esc": "ESC", "escape": "ESC", "return": "ENTER", "del": "DELETE",
-                 "pgup": "PAGEUP", "pgdn": "PAGEDOWN", "pagedown": "PAGEDOWN", "pageup": "PAGEUP", "ins": "INSERT",
-                 "space": "SPACE", "backspace": "BACKSPACE", "plus": "KPPLUS", "-": "MINUS", "=": "EQUAL", ",": "COMMA",
-                 ".": "DOT", "/": "SLASH", ";": "SEMICOLON", "'": "APOSTROPHE", "[": "LEFTBRACE", "]": "RIGHTBRACE",
-                 "\\": "BACKSLASH", "`": "GRAVE", "print": "SYSRQ"}
-        codes = []
-        for part in [p for p in text.lower().replace(" ", "").split("+") if p]:
-            name = "KEY_" + alias.get(part, part).upper()
-            if name not in e.ecodes:
-                die(f"I don't know the key '{part}'")
-            codes.append(e.ecodes[name])
+        codes = [self.e.ecodes[n] for n in key_names(text)]
         for c in codes:
             self.button(c, True)
         for c in reversed(codes):
@@ -497,6 +525,8 @@ class Session:
     def __init__(self, scr):
         self.scr, self.p, self.home, self.touched, self.parked = scr, None, None, [], False
         self.bor = None
+        self.desktop_key = False            # alt+tab, super...: meant for the desktop, not for a window
+        self.real = False                   # --real: the old way on purpose
         self.before = {}                    # screen -> coarse picture from before the first action on it
         self.live = {}                      # screen -> where it was already moving then (video): ignored
 
@@ -511,7 +541,7 @@ class Session:
                 pass
 
     def begin(self, cmd):
-        """Hold the user's keyboard and mouse for this burst; keys and typing go to the agent's window."""
+        """May it act on the user's screens right now?"""
         if borrow.esc_esc_since(time.time() - 1.5):        # the user just pressed Escape twice: stop acting
             die("STOPPED: the user pressed Escape twice. NOTHING was done; do not act on their screen again unless they ask.")
         if self.bor is None and os.environ.get("VC_SCREEN_DIR"):
@@ -525,14 +555,41 @@ class Session:
                     "`vc-desk return` gives the result back when you are done; for an app, `vc-desk run <app>`. "
                     "If it truly can only be done on their screen, ask: NEEDS_PERMISSION: Use your screen (mouse and "
                     "keyboard) to <what>. Looking (vc-screen shot) is fine any time.")
+        if locked():
+            die("The screen is locked: NOTHING was done.")
         try:                                 # when it last acted on their screen (Escape twice stops such agents)
             with open(os.path.join(os.path.dirname(TARGET), "acted-on-user-screen"), "w"):
                 pass
         except OSError:
             pass
+
+    def take(self, cmd):
+        """The old way: borrow the real pointer / focus for this burst (only what vc/hands.py cannot do)."""
         if self.bor is None:
             self.bor = borrow.Borrow(target=load_target() if cmd in ("key", "type") else None)
             self.bor.__enter__()
+            agent = bool(os.environ.get("VC_SCREEN_DIR"))
+            if cmd == "type" and (self.bor.missed or agent and not self.bor.target) or \
+                    cmd == "key" and self.bor.missed and not self.desktop_key:
+                self.end()
+                die("NOT typed: the window you were working in is gone. Click into the right one first.")
+
+    def by_hand(self, what, *args, **kw):
+        """Do it through the KWin plugin: straight into the window; the user's pointer and focus stay theirs.
+        -> False when only the old way can do it."""
+        if self.real or not hands.available():
+            return False
+        if self.bor is not None:                 # the step before this one went the old way: hand everything back first
+            self.end()
+        try:
+            wid = getattr(hands, what)(*args, **kw)
+        except hands.Fallback:
+            return False
+        except hands.Busy as e:
+            die(f"NOT done: {e}. Try again in a moment.")
+        if wid:
+            save_target(wid)
+        return True
 
     def end(self):
         """Give the user back their window and replay what they pressed meanwhile; remember the agent's window."""
@@ -543,11 +600,7 @@ class Session:
             b.__exit__(None, None, None)
         finally:
             if b.after and b.after.get("id"):
-                try:
-                    with open(TARGET, "w") as f:
-                        f.write(b.after["id"])
-                except OSError:
-                    pass
+                save_target(b.after["id"])
 
     def pointer(self):
         if self.p is None:
@@ -560,6 +613,7 @@ class Session:
 
     def run(self, cmd, a, flags):
         scr = self.scr
+        self.real = "--real" in flags
         if cmd == "wait":
             self.end()                       # never hold their input through a wait
         else:
@@ -579,6 +633,9 @@ class Session:
                      "Double-clicking" if "--double" in flags else "Clicking"}[cmd]
             ghost(scr, gx, gy, label=doing)     # the orange pointer goes first, so it is clear who is acting
             self.last = (gx, gy)
+            if self.point(cmd, gx, gy, a, flags, name, doing):
+                return
+            self.take(cmd)
             first = self.p is None
             p = self.pointer()
             e = p.e
@@ -616,9 +673,16 @@ class Session:
                 die("key needs a key or combination, e.g. ctrl+s")
             self.show_here("Pressing " + " ".join(a)[:20])
             self.note_before(self.last_screen())
-            p = self.pointer()
             for combo in a:
-                p.combo(combo)
+                ks, self.desktop_key = None, False
+                try:
+                    ks = hands.combo_keys(key_names(combo))
+                except hands.Fallback:
+                    self.desktop_key = True
+                done = ks and not self.real and hands.available() and self.by_hand("keys", load_target(), ks)
+                if not done:
+                    self.take(cmd)
+                    self.pointer().combo(combo)
                 time.sleep(0.06)
         elif cmd == "type":
             text = " ".join(a)
@@ -626,11 +690,38 @@ class Session:
                 die("type needs some text")
             self.show_here("Typing")
             self.note_before(self.last_screen())
+            try:
+                if not self.real and hands.available() and self.by_hand("keys", load_target(), hands.text_keys(text)):
+                    return
+            except hands.Fallback:
+                pass
+            self.take(cmd)
             subprocess.run(["/usr/bin/ydotool", "type", "--key-delay", "2", "--escape=0", "--", text], timeout=120)
         elif cmd == "wait":
             time.sleep(min(30.0, float(a[0]) if a else 1.0))
         else:
             die(f"'{cmd}' cannot be used here; actions are click, move, drag, scroll, key, type, wait")
+
+    def point(self, cmd, gx, gy, a, flags, name, doing):
+        """The pointer actions through vc/hands.py. -> True when done."""
+        if self.real or not hands.available():
+            return False
+        if cmd == "move":
+            ok = self.by_hand("hover", gx, gy)
+        elif cmd == "click":
+            ghost(self.scr, gx, gy, click=True, label=doing)
+            ok = self.by_hand("click", gx, gy, hands.RIGHT if "--right" in flags else hands.MIDDLE if "--middle" in
+                              flags else hands.LEFT, 2 if "--double" in flags else 1)
+        elif cmd == "drag":
+            tx, ty = to_global(self.scr, a[0], a[3], a[4])
+            ghost(self.scr, tx, ty, label=doing)
+            ok = self.by_hand("drag", gx, gy, tx, ty)
+            gx, gy = tx, ty
+        else:
+            ok = self.by_hand("scroll", gx, gy, int(float(a[3])))
+        if ok:
+            self.last = self.acted_at = (gx, gy)
+        return ok
 
     def last_screen(self):
         if self.touched:
@@ -907,6 +998,7 @@ def _reset():
     """Per-run caches that must not carry over between requests in --serve."""
     global _blanked, _unblanked
     _blanked, _unblanked = None, False
+    hands.reset()
 
 
 if __name__ == "__main__":

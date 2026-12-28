@@ -119,8 +119,22 @@ that failed or that the user still needs to do. Include the facts that matter (v
 filler, file paths and markdown.>"""
 
 ACT_YES = (" THE USER HAS ASKED YOU TO USE THEIR SCREEN for this job: you may click and type on it with vc-screen even "
-           "while they are at the computer (it moves their pointer and focus; they accepted that). Be quick and hand it "
-           "back: no more clicking there than the job needs.")
+           "while they are at the computer. {hands} No more clicking there than the job needs.")
+HANDS_YES = ("Your clicks and keys go straight into the window you point at; their own pointer and focus stay theirs, so "
+             "they can work meanwhile (never use ydotool or --real when a plain click works: those do take their mouse).")
+HANDS_NO = "It moves their pointer and focus for a moment; they accepted that. Be quick and hand it back."
+
+
+def _hands_note():
+    """Whose pointer a click uses: the KWin plugin (kwin-hands/) may have been loaded or refused since the last job."""
+    try:
+        r = subprocess.run(["qdbus6", "org.kde.KWin", "/Plugins", "org.kde.KWin.Plugins.LoadedPlugins"],
+                           capture_output=True, text=True, timeout=3)
+        return HANDS_YES if "vchands" in r.stdout.split() else HANDS_NO
+    except (OSError, subprocess.SubprocessError):
+        return HANDS_NO
+
+
 ACT_NO = (" CLICKING AND TYPING ON THE USER'S SCREENS IS OFF for this job (they did not ask for their screen), because their "
           "screens have one pointer and one focus and the user is working on them. Work on YOUR desk instead, in "
           "parallel with them: `{desk} bring` lists their windows and Firefox tabs (read only); `{desk} bring <words "
@@ -168,8 +182,7 @@ SCREEN_YES = ("you have permission to LOOK at the user's screens for this task, 
               "action; just Read the picture it printed. Put steps you are sure of into ONE call: "
               "`{vc} do click main 300 200 , key ctrl+l , type \"example.com\" , key enter` (use `wait 2` inside "
               "it only for a page load). Look once, then act; do not re-check things that plainly worked. "
-              "You have your own orange pointer: clicks borrow their pointer for an "
-              "instant and hand it back, so never rely on the pointer staying where you clicked. The user may be "
+              "You have your own orange pointer; never rely on it staying where you clicked. The user may be "
               "using the PC: do not click around more than the task needs, and put nothing in their way. When a "
               "file, setting or command can do the job, prefer that over clicking, and only take pictures when "
               "the job needs the screen. Pictures are deleted automatically when you finish.")
@@ -582,7 +595,8 @@ class Agent:
     def _run(self, prompt):
         vc = os.path.join(config.ROOT, "bin", "vc-screen")
         rules = RULES.format(drive=os.path.join(config.ROOT, "bin", "vc-drive"), launch=os.path.join(config.ROOT, "bin", "vc-launch"), work=self.work, desk=os.path.join(config.ROOT, "bin", "vc-desk"), howto=config.HOWTO_DIR, own_rules=own_rules(), screen=(SCREEN_YES.format(vc=vc, desk=os.path.join(config.ROOT, "bin", "vc-desk"))
-                                     + (ACT_YES if self.his_screen else ACT_NO.format(desk=os.path.join(config.ROOT, "bin", "vc-desk"))))
+                                     + (ACT_YES.format(hands=_hands_note())
+                                        if self.his_screen else ACT_NO.format(desk=os.path.join(config.ROOT, "bin", "vc-desk"))))
                              if self.screen else SCREEN_NO)
         flag = os.path.join(self.work, "user-screen-ok")       # vc-screen reads it
         if self.his_screen:
@@ -1002,8 +1016,8 @@ class Agent:
     def _screen_note(self, had):
         """One accurate line about what the user allows on their own screens, when that changed or matters."""
         if self.his_screen and not had:
-            return (" You may now click and type on their screens with vc-screen (they accepted that it moves their "
-                    "pointer and focus). Be quick, and only as much as the job needs.")
+            return (" You may now click and type on their screens with vc-screen. "
+                    + _hands_note() + " Only as much as the job needs.")
         if had and not self.his_screen:
             return " The user took their screen back: clicking and typing on their screens is OFF. Use your own desk."
         if not self.his_screen:

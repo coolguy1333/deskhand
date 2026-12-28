@@ -197,11 +197,33 @@ Esc = interrupt).
   and pictures are deleted when the job ends.
 - Going live on a stream always asks yes or no first, from the voice tool and from agents (`vc-obs stream start`
   refuses without `--user-said-yes`), and adding a friend's stream while you are live asks too.
-- Fast screen tasks and agents that act on your screens stop when you press Escape twice, and a screen task
-  pauses whenever you touch your mouse or keyboard and carries on once you leave them alone.
+- Fast screen tasks and agents that act on your screens stop when you press Escape twice. Without the KWin plugin
+  below, a screen task also pauses whenever you touch your mouse or keyboard and carries on once you leave them alone.
 - Everything on an agent desk is muted: you never hear a desk.
 - Agents run Claude Code with `--permission-mode auto`; the rules they get are in
   [`vc/agents.py`](vc/agents.py) (`RULES`) plus your `agent-rules.md`.
+
+### Agents that don't take your mouse (optional KWin plugin)
+
+When you let an agent use your screen, it normally borrows your pointer and focus for a moment. With the small KWin
+plugin in [`kwin-hands/`](kwin-hands) its clicks, drags, scrolling and keys go straight into the window it works in:
+your pointer does not move, your window keeps the focus, and you can keep working. Wayland and X11 windows both work.
+
+It needs a Plasma Wayland session and KWin's headers (part of `kwin` on Arch; written for and tested with KWin 6.8):
+
+```sh
+kwin-hands/build.sh ~/.cache/deskhand-hands     # from a package: /usr/share/deskhand/kwin-hands/build.sh
+sudo install -Dm755 ~/.cache/deskhand-hands/vchands.so /usr/lib/qt6/plugins/kwin/plugins/vchands.so
+qdbus6 org.kde.KWin /Plugins org.kde.KWin.Plugins.LoadPlugin vchands     # or log in again; prints true
+```
+
+**Build and install it again after every KWin update**: KWin refuses a plugin made for another version, and Deskhand
+then goes back to borrowing the pointer. To turn it off: the last command with `UnloadPlugin`.
+
+Any program in your session can ask the plugin to click, so install it only if you trust what runs as your user.
+Title bars, the bare desktop, desktop shortcuts (alt+tab, super), characters that are not on a US keyboard and drag and
+drop between Wayland programs still borrow the real pointer or focus. While an agent has a Wayland menu open, your
+first click only closes that menu; and a menu you have open may close when an agent types into an X11 window.
 
 ## How it works
 
@@ -224,6 +246,7 @@ Details for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `vc/llm.py` | `claude -p` calls, the local fallback, usage-limit handling |
 | `bin/vc-desk`, `bin/vc-desk-view` | the agents' hidden desktops, and a viewer to pull one onto your screen |
 | `bin/vc-screen`, `bin/vc-cursor` | pictures of your screens and exact input; the assistant's own pointer |
+| `vc/hands.py`, `kwin-hands/` | the agents' own hand: clicks and keys into a window without your pointer or focus |
 | `bin/vc-agent-view` | the "watch live" window |
 | `bin/vc-drive`, `vc/drive_extras.py` | fast hands: a warm Claude session that sees each picture and sends several clicks/keys at once (~1 s a step), with a "boss" model checking in parallel, cheap watching, a won/lost ledger and optional per-game rules |
 | `vc/desks.py`, `vc/desk_audio.py`, `bin/vc-desk-mute` | who is on which agent desk; keeping desks silent |
@@ -246,6 +269,8 @@ python3 tests/plan_eval.py                     # dry run: what the planner picks
 
 `tests/live*.py` and `tests/e2e.sh` drive a real running daemon (they change volume and brightness and put
 them back); run them only on your own desktop.
+
+`kwin-hands/test/nested.sh` builds the KWin plugin and tests it in a private, invisible KWin with a simulated user.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:` …);
 PR titles and commit messages are checked in CI. Pull requests are welcome.
