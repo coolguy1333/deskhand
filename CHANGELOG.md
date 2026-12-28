@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.6.1](https://github.com/coolguy1333/deskhand/compare/v1.6.0...v1.6.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* clicks in slow games, messages cut in two, and alarm wording ([e284111](https://github.com/coolguy1333/deskhand/commit/e284111072f5a40523f660c19d032c029f3bbc03))
+* hold clicks and keys long enough for slow games ([9cc508f](https://github.com/coolguy1333/deskhand/commit/9cc508f8ab0c57d019b28e7492ad542dafcd292b))
+* name the right day for an alarm and cancel it by its time ([acf113a](https://github.com/coolguy1333/deskhand/commit/acf113ab1a87db2c826a20d9e44980a1af6991f1))
+* send the whole message when Enter comes during dictation ([cd49a8a](https://github.com/coolguy1333/deskhand/commit/cd49a8aaed58a7e3dd3ae4da94e2c3d783f661e2))
+* stop repeating the user's words to an agent ([98bc2da](https://github.com/coolguy1333/deskhand/commit/98bc2da0bee4bee18c9e2f13b95e8e5db4e9589b))
+
 ## [1.6.0](https://github.com/coolguy1333/deskhand/compare/v1.5.0...v1.6.0) (2026-12-28)
 
 
