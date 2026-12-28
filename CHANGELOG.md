@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.3](https://github.com/coolguy1333/deskhand/compare/v1.6.2...v1.6.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* a key press cut off half way no longer loops an agent ([fcecaaf](https://github.com/coolguy1333/deskhand/commit/fcecaaf8a8aa46222d1012721d0c0c05b32cde65))
+* a key press cut off half way no longer loops an agent ([ef0cfc6](https://github.com/coolguy1333/deskhand/commit/ef0cfc6062d7bd94a352fe08d9bbe304e2ce7f23))
+
 ## [1.6.2](https://github.com/coolguy1333/deskhand/compare/v1.6.1...v1.6.2) (2026-12-28)
 
 
