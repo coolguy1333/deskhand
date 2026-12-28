@@ -443,6 +443,10 @@ def is_long_title(t):
     return len(t.split()) > 4 or len(t) > 30
 
 
+CUT_LOCK = threading.Lock()       # around an agent's _urgent: set by an interrupt, taken when the run ends
+SAME_STOP = 3.0                   # s: the same words sent "now" again within this time are one interrupt
+
+
 class Agent:
     def __init__(self, manager, task, model, screen=False, resume=None, title=None, cwd=None, effort=None):
         self.m = manager
@@ -595,6 +599,18 @@ class Agent:
         threading.Thread(target=self._run, args=(prompt,), daemon=True).start()
 
     def _run(self, prompt):
+        """(thread) Run it, and go on for as long as an ending brings the next prompt (an interrupt, late words).
+        A loop, not a call inside the last one: many interrupts would hit Python's recursion limit, and the thread
+        would die with the agent "running" for ever."""
+        while prompt is not None:
+            prompt = self._run_once(prompt)
+
+    def follow_again(self, quiet_until=0):
+        """(thread) After a daemon restart: follow the run that is still going, then carry on as usual."""
+        self._run(self._follow(quiet_until))
+
+    def _run_once(self, prompt):
+        """One claude run, start to end. -> the next prompt, or None when it is over"""
         vc = os.path.join(config.ROOT, "bin", "vc-screen")
         rules = RULES.format(drive=os.path.join(config.ROOT, "bin", "vc-drive"), launch=os.path.join(config.ROOT, "bin", "vc-launch"), work=self.work, desk=os.path.join(config.ROOT, "bin", "vc-desk"), howto=config.HOWTO_DIR, own_rules=own_rules(), screen=(SCREEN_YES.format(vc=vc, desk=os.path.join(config.ROOT, "bin", "vc-desk"))
                                      + (ACT_YES.format(hands=_hands_note())
@@ -650,7 +666,7 @@ class Agent:
             self.m.save()
         except OSError as e:
             return self._finish("", str(e))
-        self._follow()
+        return self._follow()
 
     def _redirect(self, text):
         """NOT_FOR_ME: lines -> a separate agent (a message relayed to the wrong agent must never be lost)."""
@@ -669,7 +685,7 @@ class Agent:
 
     def _follow(self, quiet_until=0):
         """Read the agent's event file as it grows until the agent exits. Events before quiet_until (bytes) were
-        already shown by the daemon before a restart: they are read only for the final result."""
+        already shown by the daemon before a restart: they are read only for the final result. -> like _finish"""
         final, err, got_result = "", "", False
         try:
             f = open(self.stream)
@@ -739,17 +755,19 @@ class Agent:
             except OSError:
                 tail = ""
             err = tail or "it stopped without finishing"
-        self._finish(final, err)
+        return self._finish(final, err)
 
     def _finish(self, final, err):
-        urgent = getattr(self, "_urgent", None)
-        if urgent and not self._stop:
+        """-> the prompt to carry on with straight away, or None when this really is the end"""
+        with CUT_LOCK:
+            urgent = getattr(self, "_urgent", None)
             self._urgent = None
+        if urgent and not self._stop:
             late = self._take_inbox()
             words = " / ".join(f'"{w}"' for w in late + [urgent])
-            return self._run(f"The user stopped your last step to tell you something right now: {words}\nYour last step "
-                             "was cut off part way: check what it did if that matters. Take their words into account "
-                             "and carry on; finish as usual (report, then SPOKEN).")
+            return (f"The user stopped your last step to tell you something right now: {words}\nYour last step "
+                    "was cut off part way: check what it did if that matters. Take their words into account "
+                    "and carry on; finish as usual (report, then SPOKEN).")
         shots = os.path.join(self.work, "screen")
         self.ended = time.time()
         shutil.rmtree(shots, ignore_errors=True)         # screenshots are only for the task: never kept
@@ -769,8 +787,8 @@ class Agent:
             agent_log(self, f"=== {len(late)} message(s) arrived as it finished: carrying on with them")
             self.report = re.sub(r"\n?SPOKEN:.*$", "", final.strip(), flags=re.S).strip()
             self.ended = None
-            return self._run("While you were finishing, the user said: " + " / ".join(f'"{w}"' for w in late)
-                             + "\nTreat that as part of their request and carry on; finish as usual.")
+            return ("While you were finishing, the user said: " + " / ".join(f'"{w}"' for w in late)
+                    + "\nTreat that as part of their request and carry on; finish as usual.")
         hit = (final or "").strip() if llm.LIMIT_ANSWER.match((final or "").strip()) else \
             (err if err and llm.LIMIT_RE.search(err) and len(err) < 400 else "")
         if hit and not self._stop:
@@ -830,6 +848,11 @@ class Agent:
         finishes). Waiting on a question: that is their answer. Finished or stopped: the same session carries on
         with them, so it keeps everything it knew. -> "running" | "answered" | "resumed" """
         words = " ".join(str(words).split())
+        if now and self.status in ("starting", "running"):     # the same "stop" again and again is one stop
+            last, at = getattr(self, "_last_now", ("", 0))
+            self._last_now = (words, time.time())
+            if words == last and time.time() - at < SAME_STOP:
+                return "interrupted"
         self.told.append((time.time(), words))
         agent_log(self, f"USER SAID: {words}")
         if OFF_HIS_SCREEN.search(words):
@@ -857,7 +880,12 @@ class Agent:
 
     def _interrupt(self, words):
         """Cut its current step short and carry on with their words straight away."""
-        self._urgent = words
+        with CUT_LOCK:
+            waiting = getattr(self, "_urgent", None)
+            self._urgent = words if not waiting else waiting if words in waiting else f"{waiting} / {words}"
+            if waiting and getattr(self, "_cut_pid", None) == self.pid:   # this run is already being cut short
+                return "interrupted"
+            self._cut_pid = self.pid
         agent_log(self, "=== INTERRUPTED by the user: carrying on with their message now")
         # Only ever signal THIS run. As soon as it exits, _finish() starts the carry-on run, and self.pid /
         # self.proc then belong to that new run: checking self._alive() here used to SIGTERM the new run
@@ -1115,7 +1143,7 @@ class Manager:
                 except OSError:
                     seen = 0
                 agent_log(a, f"=== deskhand restarted; still {'running' if a._alive() else 'finished'}: following it again")
-                threading.Thread(target=a._follow, kwargs={"quiet_until": seen}, daemon=True).start()
+                threading.Thread(target=a.follow_again, kwargs={"quiet_until": seen}, daemon=True).start()
                 out.append(a)
         return out
 

@@ -253,10 +253,6 @@ class PickSaved(Isolated):
         self.assertEqual(len(self.m.shelved()), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SendQueuedNow(Isolated):
     """Watch-live Ctrl+Enter on an empty box: what is queued in inbox.txt is sent as an interrupt."""
 
@@ -285,3 +281,50 @@ class SendQueuedNow(Isolated):
             f.write("later\n\n")
         self.assertEqual(b.send_queued_now(), "nothing")
         self.assertTrue(os.path.exists(b.inbox))
+
+
+class Interrupts(Isolated):
+    """a stuck Esc interrupted one agent thousands of times and its follower thread died of recursion."""
+
+    def running(self, aid):
+        a = self.agent(aid, pid=4242)
+        a.status = "running"
+        os.makedirs(a.work, exist_ok=True)
+        return a
+
+    def test_thousands_of_carry_ons_do_not_recurse(self):
+        a = self.running("i1")
+        n = [0]
+
+        def once(self_, prompt):
+            n[0] += 1
+            self_._urgent = f"message {n[0]}" if n[0] < 3000 else None
+            return self_._finish("All done.\nSPOKEN: Done.", "")
+        with mock.patch.object(agents.Agent, "_run_once", once):
+            a._run("go")
+        self.assertEqual(n[0], 3000)
+        self.assertEqual(a.status, "done")
+
+    def test_same_stop_over_and_over_is_one_interrupt(self):
+        a = self.running("i2")
+        with mock.patch.object(agents.Agent, "_alive", lambda s: True), \
+                mock.patch.object(agents.os, "killpg") as kill, mock.patch.object(agents.threading, "Thread"):
+            for _ in range(500):
+                self.assertEqual(a.tell("Stop what you're doing", now=True), "interrupted")
+        self.assertEqual(kill.call_count, 1)
+        self.assertEqual(len(a.told), 1)
+
+    def test_different_words_while_being_cut_are_all_kept(self):
+        a = self.running("i3")
+        with mock.patch.object(agents.Agent, "_alive", lambda s: True), \
+                mock.patch.object(agents.os, "killpg") as kill, mock.patch.object(agents.threading, "Thread"):
+            a.tell("stop", now=True)
+            a.tell("use the red plate", now=True)
+        self.assertEqual(kill.call_count, 1)
+        prompt = a._finish("", "cut")
+        self.assertIn("stop / use the red plate", prompt)
+        self.assertIsNone(a._urgent)
+
+
+if __name__ == "__main__":
+    unittest.main()

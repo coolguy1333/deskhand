@@ -24,6 +24,7 @@ NAME = os.environ.get("VC_POINTER_NAME", "deskhand pointer")
 class Device:
     def __init__(self):
         self.ui, self.size = None, None
+        self.down = set()                                # every key and button held right now
 
     def ensure(self, w, h):
         from evdev import AbsInfo, UInput, ecodes as e
@@ -40,7 +41,10 @@ class Device:
 
     def write(self, events):
         for t, c, v in events:
-            self.ui.write(int(t), int(c), int(v))
+            t, c, v = int(t), int(c), int(v)
+            self.ui.write(t, c, v)
+            if t == 1:                                   # EV_KEY
+                (self.down.add if v else self.down.discard)(c)
 
     def release_all(self):
         """Never leave a button or key held (a client that died mid-click)."""
@@ -48,10 +52,12 @@ class Device:
             return
         from evdev import ecodes as e
         try:
-            for c in [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_LEFTALT,
-                      e.KEY_LEFTMETA, e.KEY_RIGHTCTRL, e.KEY_RIGHTSHIFT, e.KEY_RIGHTALT]:
+            # whatever is down, not only modifiers (an Esc cut off half way repeated for 5 minutes)
+            for c in self.down | {e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_LEFTALT,
+                                  e.KEY_LEFTMETA, e.KEY_RIGHTCTRL, e.KEY_RIGHTSHIFT, e.KEY_RIGHTALT}:
                 self.ui.write(e.EV_KEY, c, 0)
             self.ui.syn()
+            self.down.clear()
         except OSError:
             pass
 
@@ -64,6 +70,7 @@ class Device:
             except OSError:
                 pass
         self.ui, self.size = None, None
+        self.down.clear()
 
 
 def serve():

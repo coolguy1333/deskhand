@@ -66,7 +66,7 @@ def windows():
     """The user's windows, bottom to top: [{id, cls, title, min, below, active}]."""
     from . import kwinbus
     rows = kwinbus.script(
-        "for (const w of workspace.stackingOrder) { if (w.normalWindow) out(JSON.stringify({id: String(w.internalId), "
+        "for (const w of workspace.stackingOrder) { if (w.normalWindow && !w.deleted) out(JSON.stringify({id: String(w.internalId), "
         "cls: String(w.resourceClass), title: String(w.caption), min: w.minimized, below: w.keepBelow, active: w.active, "
         "skip: w.skipTaskbar})); }")
     return [json.loads(r) for r in rows]
