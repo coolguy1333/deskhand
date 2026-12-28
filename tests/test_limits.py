@@ -369,5 +369,87 @@ class Interrupts(Isolated):
         self.assertIsNone(a._urgent)
 
 
+
+class ScreenPermissionAfterRestart(unittest.TestCase):
+    """The permission to use the real screens outlives a daemon restart, for the same job only."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.saved = os.path.join(d.name, "agents.json")
+        for p in (mock.patch.object(agents.config, "STATE_DIR", d.name), mock.patch.object(agents, "SAVED", self.saved),
+                  mock.patch.object(agents, "agent_log", lambda *a: None)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.m = agents.Manager(lambda *a: None)
+
+    def job(self, status="waiting", task="tidy the folder", **kw):
+        a = agents.Agent(self.m, task, "sonnet")
+        a.status, a.screen, a.his_screen = status, True, True
+        for k, v in kw.items():
+            setattr(a, k, v)
+        open(self.flag(a), "w").close()
+        self.m.agents.append(a)
+        self.m.save()
+        return a
+
+    def flag(self, a):
+        return os.path.join(a.work, "user-screen-ok")
+
+    def restarted(self, a):
+        """-> the same agent after a restart; its flag file must always agree with it"""
+        b = agents.Manager(lambda *x: None).get(a.id)
+        self.assertEqual(b.his_screen, os.path.exists(self.flag(b)))
+        return b
+
+    def test_kept_while_the_job_goes_on(self):
+        for kw in ({}, {"status": "running"}, {"status": "done", "back_at": time.time() + 600},
+                   {"status": "failed", "limit_paused": True}):
+            self.assertTrue(self.restarted(self.job(**kw)).his_screen, kw)
+
+    def test_kept_by_a_run_that_carries_on_through_the_restart(self):
+        a = self.job("running", pid=1)
+        a.stream = os.path.join(a.work, "run.jsonl")
+        open(a.stream, "w").close()
+        self.m.save()
+        b = self.restarted(a)
+        self.assertEqual((b.status, b.his_screen), ("running", True))
+
+    def test_over_when_the_job_is_over(self):
+        for status in ("done", "failed", "stopped"):
+            self.assertFalse(self.restarted(self.job(status)).his_screen, status)
+
+    def test_taken_back_stays_taken_back(self):
+        a = self.job(task="do it on my screen")
+        a.revoke_his_screen()
+        self.assertFalse(self.restarted(a).his_screen)
+
+    def test_one_missing_half_is_enough_to_end_it(self):
+        a = self.job()
+        os.unlink(self.flag(a))                         # taken back, the daemon died before saving
+        self.assertFalse(self.restarted(a).his_screen)
+        b = self.job()
+        b.his_screen = False                            # only a leftover file
+        self.m.save()
+        self.assertFalse(self.restarted(b).his_screen)
+
+    def test_stop_ends_it(self):
+        a = self.job(task="do it on my screen")
+        a.stop()
+        self.assertFalse(a.his_screen)
+        self.assertFalse(self.restarted(a).his_screen)
+
+    def test_a_word_ends_it_and_a_restart_does_not_bring_it_back(self):
+        a = self.job("running")
+        with mock.patch.object(a, "_tell_later", return_value="running"):
+            a.tell("go to your own desk")
+        self.assertFalse(self.restarted(a).his_screen)
+
+    def test_another_job_gets_nothing(self):
+        self.job()
+        other = agents.Agent(self.m, "something else", "sonnet")
+        self.assertFalse(other.his_screen or os.path.exists(self.flag(other)))
+
+
 if __name__ == "__main__":
     unittest.main()

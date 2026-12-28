@@ -552,7 +552,6 @@ class Agent:
         a.m, a.id, a.task, a.title, a.model = manager, d["id"], d["task"], d["title"], d["model"]
         a.effort = d.get("effort") or llm.effort_for(config.load(), a.model)
         a.screen, a.session, a.fresh = bool(d.get("screen")), d["session"], False
-        a.his_screen = bool(HIS_SCREEN.search(a.task or ""))   # never trust an old grant; re-earn it
         a.cwd = d.get("cwd") if d.get("cwd") and os.path.isdir(d["cwd"]) else config.HOME
         base = os.path.join(config.STATE_DIR, "agents")
         found = [x for x in (os.listdir(base) if os.path.isdir(base) else []) if x.endswith("-" + a.id)]
@@ -573,6 +572,7 @@ class Agent:
                                                                      ("starting", "running")))
         if a.cut_off:
             a.log.append("(cut off when deskhand restarted)")
+        a._keep_his_screen(bool(d.get("his_screen")) if "his_screen" in d else False)
         a.started, a.ended = d["started"], d.get("ended") or time.time()
         if a.status == "waiting":
             a.ended = None
@@ -886,6 +886,7 @@ class Agent:
         elif HIS_SCREEN.search(words) and not self.his_screen:   # "do it on my screen": allowed from now on
             self.screen = self.his_screen = True
             open(os.path.join(self.work, "user-screen-ok"), "w").close()
+            self.m.save()
             words += "  [The user has asked for their own screen: you may now click and type on their screens with vc-screen.]"
         if now and self.status == "running" and self.pid and self._alive():
             return self._interrupt(words)
@@ -1081,16 +1082,34 @@ class Agent:
                     "screen (mouse and keyboard) to <what>.")
         return ""
 
+    def _keep_his_screen(self, saved):
+        """After a daemon restart: does its permission for their screen still hold? Only for a job that is still
+        going (running, asking, cut off, paused by the usage limit, or coming back by itself), and only when both the
+        saved state and the flag file say so: taking it back removes the file at once, so a restart cannot revive it.
+        A finished job keeps it only if the task itself asked for their screen, a stopped one never."""
+        flag = os.path.join(self.work, "user-screen-ok")
+        going = self.status in ("running", "waiting") or self.cut_off or self.limit_paused or bool(self.back_at)
+        asked = self.status != "stopped" and bool(HIS_SCREEN.search(self.task or ""))
+        self.his_screen = saved and os.path.exists(flag) and (going or asked)
+        if not self.his_screen:             # a run that is still going must not click on with an old file
+            try:
+                os.unlink(flag)
+            except OSError:
+                pass
+
     def revoke_his_screen(self):
         self.his_screen = False
         try:
             os.unlink(os.path.join(self.work, "user-screen-ok"))
         except OSError:
             pass
+        self.m.save()
         agent_log(self, "=== the user's screen taken back: clicking/typing on their screens is off")
 
     def stop(self):
         self._stop = True
+        if self.his_screen:
+            self.revoke_his_screen()     # they stopped it: its permission for their screen ends with it
         self.back_at = 0                 # stopped by them: no coming back by itself either
         if self.status in ("starting", "running") and self.pid and self._alive():
             try:
