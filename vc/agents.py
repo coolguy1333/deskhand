@@ -83,7 +83,8 @@ your own job. deskhand starts a separate agent for it and tells them.
 - TALKING TO ANOTHER CLAUDE: Claude Code sessions on this PC (their terminals, other voice agents) are reachable directly: load ListAgents and SendMessage with ToolSearch, list the sessions, and message the one they mean by its exact name. Never type into a terminal window for that. Chats and tasks inside the Claude desktop app or claude.ai are NOT reachable that way: open the same chat on YOUR desk with `{desk} bring https://claude.ai/…` (or `{desk} bring https://claude.ai/recents` to find it; signed in like theirs), type there, press send, then take one look to confirm the message really went (it is in the conversation, not still in the box). Only if they asked you to use their screen, type into their Claude app window instead. Say in your report that it was sent.
 - Prefer a connector (MCP tools) or a command over clicking through an app. Use the screen when no direct way works.
 - STARTING APPS (Steam, OBS, games, anything with a window or that should keep running after you finish): always `{launch} <command>`, never `cmd &` or nohup. Anything else is killed when you finish or when deskhand restarts.
-- A RUNNING GAME: never edit its settings or overlay files (MangoHud too) without first warning the user that it could crash the game.
+- A RUNNING GAME: a performance overlay in the corner (MangoHud) may cover buttons: when you may act on the user's screen, switch it off with its own key, `vc-screen key --in <app name> rightshift+f12` (RIGHT shift, the same key brings it back), and close anything the game itself opened on that key. Never do it by editing a file: never edit a running game's settings or overlay files without first warning the user that it could crash the game.
+- NO BLIND REPEATS: when the same action changes nothing twice, stop. Look at the screen or the output, find out why, and try something else.
 - Files the user wants you to get go in ~/Downloads unless they say otherwise.
 - HOW-TOS: {howto} holds short notes from earlier jobs (how their machines, sites and apps actually work). List \
 it first and read any note that fits before you start: it saves a lot of time. When you finish a multi-step job \
@@ -453,7 +454,21 @@ CUT_LOCK = threading.Lock()       # around an agent's _urgent: set by an interru
 SAME_STOP = 3.0                   # s: the same words sent "now" again within this time are one interrupt
 
 
+def unchecked_only(ev):
+    """A run that finished with a real report is marked is_error when auto mode could not check some of its actions
+    (they simply did not run). It showed as FAILED, and the question at its end was never asked. -> that note, or "" for
+    a real error, a limit, or a run that was cut off."""
+    errors = [str(e) for e in ev.get("errors") or []]
+    if not ev.get("is_error") or ev.get("subtype") != "success" or ev.get("terminal_reason") != "completed" or \
+            ev.get("api_error_status") or not str(ev.get("result") or "").strip() or \
+            not errors or not all("[auto_mode_unchecked]" in e for e in errors):
+        return ""
+    return " ".join(errors).replace("[auto_mode_unchecked]", "").strip()
+
+
 class Agent:
+    unchecked = ""                      # actions of the last run that auto mode could not check (they did not run)
+
     def __init__(self, manager, task, model, screen=False, resume=None, title=None, cwd=None, effort=None):
         self.m = manager
         self.id = uuid.uuid4().hex[:6]
@@ -752,7 +767,8 @@ class Agent:
                     # One run can hold several results: a background task wakes the session after a result (e.g.
                     # a usage-limit result, then a successful one after the reset). Only the
                     # LAST result counts, so a later success clears an earlier error.
-                    err = str(final or ev.get("subtype") or "error") if ev.get("is_error") else ""
+                    self.unchecked = unchecked_only(ev)
+                    err = str(final or ev.get("subtype") or "error") if ev.get("is_error") and not self.unchecked else ""
         if self.proc is not None:
             self.proc.wait()
         if not got_result and not self._stop:
@@ -830,6 +846,9 @@ class Agent:
                 self.spoken = (s.group(1).strip() if s else
                                " ".join(re.split(r"(?<=[.!?])\s+", final.strip())[:2]))[:500]
                 self.report = re.sub(r"\n?SPOKEN:.*$", "", self.report, flags=re.S).strip()
+        if self.unchecked and self.status in ("done", "waiting"):
+            agent_log(self, f"=== note: {self.unchecked}")
+            self.report = f"{self.report}\n\n(Note: {self.unchecked})".strip()
         agent_log(self, f"=== {self.status.upper()} after {int(self.ended and self.ended - self.started or time.time() - self.started)} s"
                         + ((f" — asks ({self.ask['kind']}): {self.ask['what']} ({self.ask['why']})"
                             + (" options: " + " | ".join(self.ask["options"]) if self.ask.get("options") else "")

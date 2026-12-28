@@ -5,6 +5,7 @@ marked FAILED).
 Nothing here starts Claude or touches the real state: every file goes to a temporary folder.
 """
 import datetime
+import json
 import os
 import sys
 import tempfile
@@ -281,6 +282,48 @@ class SendQueuedNow(Isolated):
             f.write("later\n\n")
         self.assertEqual(b.send_queued_now(), "nothing")
         self.assertTrue(os.path.exists(b.inbox))
+
+
+class UncheckedActions(Isolated):
+    """A finished run is finished, also when auto mode could not check some of its actions."""
+    NOTE = ("Auto mode could not check some actions Claude tried, so they did not run: Bash (4 calls). To run them, try "
+            "again or use another permission mode. [auto_mode_unchecked]")
+    ASKS = ("All fixed.\n\nNEEDS_ANSWER: Should I update now?\nOPTIONS: Yes | Not yet\nREASON: The new code needs it.")
+
+    def run_with(self, **change):
+        a = self.agent("u1")
+        a.status, a.ended, a.run_n = "running", None, 1
+        os.makedirs(a.work, exist_ok=True)
+        a.stream = os.path.join(a.work, "stream-1.jsonl")
+        ev = {"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "completed",
+              "stop_reason": "end_turn", "api_error_status": None, "result": self.ASKS, "errors": [self.NOTE], **change}
+        with open(a.stream, "w") as f:
+            f.write(json.dumps(ev) + "\n")
+        with mock.patch.object(agents, "infer_followups", lambda *x: (None, [])), \
+                mock.patch.object(agents.Agent, "_alive", lambda s: False):
+            self.assertIsNone(a._follow())
+        return a
+
+    def test_the_question_is_asked(self):
+        a = self.run_with()
+        self.assertEqual((a.status, a.ask["options"]), ("waiting", ["Yes", "Not yet"]))
+        self.assertIn("Bash (4 calls)", a.report)
+
+    def test_a_report_is_done(self):
+        a = self.run_with(result="It works.\nSPOKEN: It works.")
+        self.assertEqual((a.status, a.spoken), ("done", "It works."))
+        self.assertIn("did not run", a.report)
+
+    def test_real_errors_still_fail(self):
+        for change in ({"errors": ["API Error: 500"]}, {"errors": [self.NOTE, "API Error: 500"]}, {"errors": []},
+                       {"subtype": "error_during_execution"}, {"terminal_reason": "aborted"}, {"api_error_status": 529},
+                       {"result": ""}):
+            with self.subTest(change=change):
+                self.assertEqual(self.run_with(**change).status, "failed")
+
+    def test_a_usage_limit_still_pauses(self):
+        a = self.run_with(result=REAL[0])
+        self.assertEqual((a.status, a.limit_paused), ("stopped", True))
 
 
 class Interrupts(Isolated):
