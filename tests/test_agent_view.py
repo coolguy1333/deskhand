@@ -61,6 +61,37 @@ def rows(v):
 
 
 class Parse(unittest.TestCase):
+    def test_enter_waits_for_dictation(self):
+        """Enter in the middle of fast typing: one whole message, not two halves"""
+        rest = [b"r tu", b"rn.", b""]
+        self.assertEqual(vv.View.enter_last(b"end you\r", lambda: rest.pop(0)), b"end your turn.\r")
+        self.assertEqual(vv.View.enter_last(b"done\r", lambda: b""), b"done\r")
+
+    def test_enter_mid_typing_through_a_terminal(self):
+        import pty, threading, time
+        for gap, want in ((0.003, ["please end your turn."]), (0.12, ["ab", "cd"])):
+            m, sl = pty.openpty()
+            v, sent = view(), []
+            v.send = lambda t, now=False, sent=sent: sent.append(t)
+            old, sys.stdin = sys.stdin, os.fdopen(sl, "r")
+            try:
+                th = threading.Thread(target=v.keys, daemon=True)
+                th.start()
+                time.sleep(0.15)
+                for c in ("please end you\rr turn." if gap < 0.1 else "ab\rcd\r"):
+                    os.write(m, c.encode())
+                    time.sleep(gap)
+                time.sleep(0.6)
+                os.write(m, b"\x04")
+                time.sleep(0.1)
+                os.write(m, b"\x04")
+                th.join(2)
+            finally:
+                sys.stdin.close()
+                sys.stdin = old
+                os.close(m)
+            self.assertEqual(sent, want)
+
     def test_job_prompt_keeps_only_his_words(self):
         v = view()
         v.t.add({"type": "user", "message": {"content": "Background stuff\n\nThe user's request: check the backups"}})
