@@ -124,7 +124,7 @@ class Matcher(unittest.TestCase):
     def test_cancel_an_alarm_by_its_time(self):
         from vc.daemon import App
         def left(label, kind=""):
-            d = mock.Mock(timers=[{"kind": "alarm", "label": "", "at": "11:57 p.m."}, {"kind": "alarm", "label": "", "at": "7:00 a.m."},
+            d = mock.Mock(agents=mock.Mock(agents=[]), timers=[{"kind": "alarm", "label": "", "at": "11:57 p.m."}, {"kind": "alarm", "label": "", "at": "7:00 a.m."},
                                   {"kind": "agent_back", "label": "Back: print", "at": "11:57 a.m."}, {"kind": "timer", "label": "pizza"}])
             App.cancel_timers(d, label, kind)
             return [t.get("at") or t["label"] for t in d.timers]
@@ -132,6 +132,15 @@ class Matcher(unittest.TestCase):
         self.assertEqual(left("7 am", "alarm"), ["11:57 p.m.", "11:57 a.m.", "pizza"])
         self.assertEqual(left("pizza"), ["11:57 p.m.", "7:00 a.m.", "11:57 a.m."])
         self.assertEqual(len(left("7 minute", "timer")), 4)
+
+    def test_cancelled_check_back_is_forgotten_by_its_agent(self):
+        from vc.daemon import App
+        a, b = mock.Mock(id="a1", back_at=9.0, back_todo="x"), mock.Mock(id="b2", back_at=9.0, back_todo="y")
+        d = mock.Mock(agents=mock.Mock(agents=[a, b]), timers=[
+            {"kind": "agent_back", "label": "Back: print", "at": "2:11 a.m.", "agent": "a1"},
+            {"kind": "agent_back", "label": "Back: upload", "at": "3:00 a.m.", "agent": "b2"}])
+        self.assertEqual(App.cancel_timers(d, "print"), 1)
+        self.assertEqual((a.back_at, a.back_todo, b.back_at), (0, "", 9.0))
 
     def test_timer_list_names_an_agent_once(self):
         app = mock.Mock()

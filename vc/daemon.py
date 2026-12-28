@@ -357,6 +357,11 @@ class App:
             return not kind or t.get("kind", "timer") == kind
         keep = [t for t in self.timers if not hit(t)]
         n = len(self.timers) - len(keep)
+        gone = {t.get("agent") for t in self.timers if t.get("kind") == "agent_back"} - \
+            {t.get("agent") for t in keep if t.get("kind") == "agent_back"}
+        for a in [a for a in self.agents.agents if a.id in gone]:    # it no longer plans to come back either
+            a.back_at, a.back_todo = 0, ""
+            a.m.save()
         self.timers = keep
         self._save_timers()
         return n
