@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.3](https://github.com/coolguy1333/deskhand/compare/v1.7.2...v1.7.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* give the focus back when a game takes it again a second later ([8c4cff3](https://github.com/coolguy1333/deskhand/commit/8c4cff3eab783b8e28631c65cda31ca14b9f00ad))
+* give the focus back when a game takes it again a second later ([c1bd9d4](https://github.com/coolguy1333/deskhand/commit/c1bd9d4fb95fefdc8340ad76b2bb20eb04ea4189))
+
 ## [1.7.2](https://github.com/coolguy1333/deskhand/compare/v1.7.1...v1.7.2) (2026-12-28)
 
 
