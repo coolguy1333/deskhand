@@ -350,6 +350,7 @@ class Borrow:
     def __init__(self, target=None, hold=True):
         self.target, self.hold = target, Hold() if hold else None
         self.mine = self.after = None
+        self.missed = False
 
     def __enter__(self):
         self.busy = idle_ms() < 60_000                    # the user is at the computer
@@ -357,7 +358,8 @@ class Borrow:
             self.hold.__enter__()
         self.mine = active()
         if self.target and (not self.mine or self.mine["id"] != self.target):
-            if activate(self.target):
+            self.missed = not activate(self.target)        # gone: what is typed now would land in the user's window
+            if not self.missed:
                 time.sleep(0.08)
         return self
 

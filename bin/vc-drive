@@ -52,6 +52,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from vc import hands  # noqa: E402
+
 VC_SCREEN = os.path.join(ROOT, "bin", "vc-screen")
 VC_DESK = os.path.join(ROOT, "bin", "vc-desk")
 RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
@@ -630,7 +633,10 @@ YIELD_QUIET = float(os.environ.get("VC_DRIVE_YIELD", "2.5"))   # s of no input f
 
 def his_input_since(t):
     """The user used their own keyboard or mouse after time t (vc/borrow.py touches this file, at most once a second;
-    the assistant's own pointer is not one of their devices)."""
+    the assistant's own pointer is not one of their devices). With the KWin plugin (vc/hands.py) they no longer share a
+    pointer, so what the user does is no reason to stop."""
+    if hands.available():
+        return False
     try:
         return os.path.getmtime(os.path.join(RUN, "his-input")) > t - 1.0
     except OSError:

@@ -176,6 +176,14 @@ desk, your screens), worked out from its commands; SSH aliases get display names
   much changed and whether it changed around the pointer, so an agent sees at once when a click missed.
   `vc-desk` does the same on the agent desks; their Firefox draws in software (`gfx.webrender.software`) because
   Xwayland paces GPU frames of a hidden window at ~1 per 0.7 s, which made every page react late.
+- `vc/hands.py` + `kwin-hands/vchands.cpp`: Wayland has one pointer and one focus, so acting in a window without taking
+  yours needs something inside KWin. The optional plugin (D-Bus `org.kde.KWin /VcHands`, `Act(json)`) lends the seat's
+  pointer focus to the window under the agent's point for about 0.3 s, sends the click there and gives the focus back
+  to the window under your pointer; nothing is activated or raised. Your own click or scroll ends the loan at once.
+  Keys go to native Wayland windows in one go; an X11 window gets the X focus for about 0.2 s, and what you type
+  meanwhile is held and delivered to your window in order. `hands.py` raises `Fallback` when only the borrowed real
+  pointer (`vc/borrow.py`) can do it, and `Busy` when nothing more may be tried (never a click twice). `--real` skips
+  the plugin. `kwin-hands/test/nested.sh` runs its tests in a private, invisible KWin; never install `vcfakeuser`.
 - `bin/vc-cursor`: the assistant's orange pointer (layer-shell overlay). Every `shot` shows it "Looking" in the
   middle of the screen; typing shows it too. Its windows are KWin `excludeFromCapture` (script
   `vc-cursor-exclude`, by pid), so it is never in a picture. Not shown while the screens are blanked.
