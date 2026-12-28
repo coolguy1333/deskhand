@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -334,6 +335,26 @@ class Keys(unittest.TestCase):
         v.handle("hi")
         self.assertEqual(sent, [])
         self.assertEqual(v.text, "hi")
+
+    def test_a_stopped_subagent_is_not_running(self):
+        with tempfile.TemporaryDirectory() as d:
+            sub, err = os.path.join(d, "agent-a1.jsonl"), os.path.join(d, "stderr-7.txt")
+            for p in (sub, err):
+                open(p, "w").close()
+            now = time.time()
+            v = view()
+            v.agent = {"status": "running", "work": d, "run_n": 7}
+            os.utime(err, (now - 60, now - 60))
+            self.assertFalse(v.sub_gone(sub))                 # wrote since this run began
+            os.utime(sub, (now - 90, now - 90))
+            self.assertTrue(v.sub_gone(sub))                  # left over from an earlier run
+            os.utime(err, (now - 9000, now - 9000))
+            self.assertFalse(v.sub_gone(sub))
+            os.utime(sub, (now - 2000, now - 2000))
+            self.assertTrue(v.sub_gone(sub))                  # stopped in this run: quiet for a long time
+            v.agent["status"] = "done"
+            os.utime(sub, None)
+            self.assertTrue(v.sub_gone(sub))
 
     def test_held_escape_stops_once(self):
         """A stuck Esc sent 3746 stops in 5 minutes."""

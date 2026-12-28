@@ -1133,6 +1133,8 @@ class View:
                     meta = json.load(fh)
             except (OSError, ValueError):
                 continue
+            if not meta.get("finished") and self.sub_gone(os.path.join(d, f"agent-{sid}.jsonl")):
+                meta["finished"] = True
             sub = self.subs.get(sid)
             if not sub:
                 sub = self.subs[sid] = Transcript(self, os.path.join(d, f"agent-{sid}.jsonl"), sub=meta)
@@ -1143,6 +1145,26 @@ class View:
             if meta.get("toolUseId"):
                 self.sub_by_tool[meta["toolUseId"]] = sub
         return got
+
+    SUB_QUIET = 900         # s without a line in its session file: a subagent this quiet was stopped
+
+    def sub_gone(self, path):
+        """A stopped subagent is never marked finished, so it showed as running for ever. It lives inside the
+        agent's own run: gone when the agent isn't running, or when it wrote nothing since this run began."""
+        a = self.agent
+        if not a:
+            return False
+        if a.get("status") not in ("running", "starting"):
+            return True
+        try:
+            wrote = os.path.getmtime(path)
+        except OSError:
+            return False
+        try:
+            began = os.path.getmtime(os.path.join(a["work"], f"stderr-{a['run_n']}.txt"))
+        except (KeyError, OSError):
+            began = 0
+        return wrote < began or time.time() - wrote > self.SUB_QUIET
 
     def read_inbox(self):
         """deskhand keeps what the user said to a working agent in <work>/inbox.txt until the agent has read it."""

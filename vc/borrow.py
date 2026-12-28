@@ -17,6 +17,7 @@ import time
 
 HOLD_MAX = 25.0
 TYPING_GAP = 0.9      # s without a key press before an agent may take the focus: never in the middle of a sentence
+TYPING_PEEK = 0.25    # s: how long it looks whether somebody is typing at all
 TYPING_WAIT = 20.0    # s: the longest an action waits for that
 _DEVS = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand", "his-keyboards")
 RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
@@ -156,6 +157,12 @@ def idle_ms():
 
 
 # ------------------------------------------------------------------ the user's keyboard and mouse
+def _ours(d):
+    """The assistant's own virtual pointer / keyboard. It was held like the user's keyboards: its click then came out late, from
+    the replay, after the user got the focus back (missed clicks, and the game taking the focus again)."""
+    return d.phys == "py-evdev-uinput" or d.name.lower().startswith(("voice-control", "deskhand"))
+
+
 def _his_devices(with_mouse=True):
     """The user's physical keyboards (and mice) (never the touchscreen, ydotool, gkeybind or streaming devices)."""
     import evdev
@@ -164,7 +171,11 @@ def _his_devices(with_mouse=True):
         try:
             paths = open(_DEVS).read().split()
             if paths and time.time() - os.path.getmtime(_DEVS) < 600:
-                return [evdev.InputDevice(p) for p in paths]
+                devs = [evdev.InputDevice(p) for p in paths]
+                for d in devs:
+                    if _ours(d):
+                        d.close()
+                return [d for d in devs if d.fd >= 0]
         except OSError:
             pass
     out = []
@@ -177,7 +188,7 @@ def _his_devices(with_mouse=True):
         keys = caps.get(e.EV_KEY, [])
         kbd = e.KEY_A in keys and e.KEY_SPACE in keys
         mouse = e.BTN_LEFT in keys and e.EV_REL in caps
-        if not (kbd or (mouse and with_mouse)) or not d.phys or "touch" in d.name.lower() or \
+        if not (kbd or (mouse and with_mouse)) or not d.phys or _ours(d) or "touch" in d.name.lower() or \
                 e.EV_ABS in caps and not kbd:
             d.close()
             continue
@@ -231,7 +242,7 @@ class Hold:
         """Until no key was pressed for TYPING_GAP s. The agent's click used to take the focus between two letters."""
         fds = {d.fd: d for d in self.devs}
         end = time.time() + TYPING_WAIT
-        quiet = time.time() + TYPING_GAP
+        quiet = time.time() + TYPING_PEEK           # no key in this time: nobody is typing (the mouse may be moving)
         while fds and time.time() < min(end, quiet):
             r, _, _ = select.select(list(fds), [], [], max(0.0, min(end, quiet) - time.time()))
             for fd in r:
@@ -381,12 +392,12 @@ class Borrow:
     target)."""
 
     def __init__(self, target=None, hold=True, typing=False):
-        self.target, self.hold = target, Hold(typing=typing) if hold else None
+        self.target, self.hold, self.agent = target, Hold(typing=typing) if hold else None, typing
         self.mine = self.after = None
         self.missed = False
 
     def __enter__(self):
-        self.busy = idle_ms() < 60_000                    # the user is at the computer
+        self.busy = self.agent or idle_ms() < 60_000      # an agent always gives the focus back
         if self.hold:
             self.hold.__enter__()
         self.mine = active()
@@ -415,3 +426,9 @@ class Borrow:
             if self.hold:
                 self.hold.__exit__(*exc)
         return False
+
+    def recheck(self):
+        """A moment after an agent's burst: a window that reacts late (a game) can take the focus again."""
+        now = active() if self.mine and self.after else None
+        if now and now["id"] != self.mine["id"] and now["id"] in (self.after["id"], self.target):
+            activate(self.mine["id"])

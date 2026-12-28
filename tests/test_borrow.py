@@ -94,6 +94,12 @@ class Typing(unittest.TestCase):
             h.__exit__(None, None, None)
         self.assertEqual(self.out, [])                           # those keys went to the user's window by themselves
 
+    def test_a_moving_mouse_is_not_typing(self):
+        with mock.patch.object(borrow, "idle_ms", lambda: 100):
+            t = time.time()
+            with borrow.Hold(typing=True):
+                self.assertLess(time.time() - t, 0.5)
+
     def test_no_wait_when_nobody_types(self):
         with mock.patch.object(borrow, "idle_ms", lambda: 60_000):
             t = time.time()
@@ -101,6 +107,44 @@ class Typing(unittest.TestCase):
             h.__enter__()
             self.assertLess(time.time() - t, 0.2)
             h.__exit__(None, None, None)
+
+
+class GivesTheFocusBack(unittest.TestCase):
+    def desk(self, late):
+        """Fake windows: "users" has the focus, the agent clicks in "game"; late = the game takes it once more."""
+        self.focus, self.given = "users", []
+
+        def activate(wid):
+            self.given.append(wid)
+            self.focus = "game" if late and len(self.given) == 1 else wid
+            return True
+        for p in (mock.patch.object(borrow, "active", lambda: {"id": self.focus}),
+                  mock.patch.object(borrow, "activate", activate),
+                  mock.patch.object(borrow, "idle_ms", lambda: 3_600_000)):       # nobody at the keyboard for an hour
+            p.start()
+            self.addCleanup(p.stop)
+        b = borrow.Borrow(hold=False, typing=True)
+        with b:
+            self.focus = "game"
+        b.recheck()
+        return b
+
+    def test_even_when_the_user_only_watches(self):
+        self.desk(late=False)
+        self.assertEqual((self.focus, self.given), ("users", ["users"]))
+
+    def test_again_when_the_game_takes_it_late(self):
+        self.desk(late=True)
+        self.assertEqual((self.focus, self.given), ("users", ["users", "users"]))
+
+
+class OwnDevices(unittest.TestCase):
+    def test_the_assistants_own_pointer_is_never_held(self):
+        def dev(name, phys):
+            return types.SimpleNamespace(name=name, phys=phys)
+        self.assertTrue(borrow._ours(dev("deskhand pointer", "py-evdev-uinput")))
+        self.assertTrue(borrow._ours(dev("voice-control replay", "")))
+        self.assertFalse(borrow._ours(dev("A Keyboard", "usb-0000:00:00.0-1/input0")))
 
 
 if __name__ == "__main__":
