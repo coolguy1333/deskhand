@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.1](https://github.com/coolguy1333/deskhand/compare/v1.7.0...v1.7.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* always put the user's pointer back where their hand left it ([bf600b9](https://github.com/coolguy1333/deskhand/commit/bf600b992fdede651bb8b3ac6edc8e7ba8ac056a))
+* always put the user's pointer back where their hand left it ([b933729](https://github.com/coolguy1333/deskhand/commit/b93372984af079d7f0fa6d68e2e136d2a074ec06))
+
 ## [1.7.0](https://github.com/coolguy1333/deskhand/compare/v1.6.4...v1.7.0) (2026-12-28)
 
 
