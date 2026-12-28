@@ -319,6 +319,25 @@ def image_size(raw):
     return Image.open(io.BytesIO(raw)).size
 
 
+def to_clipboard(text):
+    """Puts text on the clipboard; returns None, or why it failed. KDE's clipboard service (Klipper) first: it is
+    always there on Plasma, while wl-copy is a separate package (wl-clipboard) that may not be installed."""
+    try:
+        import dbus
+        dbus.SessionBus().call_blocking("org.kde.klipper", "/klipper", "org.kde.klipper.klipper",
+                                        "setClipboardContents", "s", (text.replace("\0", ""),), timeout=5)
+        return None
+    except Exception as ex:   # no dbus-python, no Klipper, no session bus…
+        why = getattr(ex, "get_dbus_name", lambda: type(ex).__name__)()
+    try:
+        subprocess.run(["wl-copy"], input=text, text=True, timeout=5, check=True)
+        return None
+    except FileNotFoundError:
+        return f"KDE's clipboard: {why}; wl-copy isn't installed"
+    except (OSError, subprocess.SubprocessError):
+        return f"KDE's clipboard: {why}; wl-copy failed"
+
+
 class Img:
     """A picture in the conversation: `rows` terminal rows tall. Drawn with the kitty graphics protocol (Konsole and
     kitty understand it). The picture is sent to the terminal ONCE (its own image id); scrolling only moves its
@@ -1654,11 +1673,11 @@ class View:
         self.sel_until = time.time() + 1.2
         if not text.strip():
             return
-        try:
-            subprocess.run(["wl-copy"], input=text, text=True, timeout=5, check=True)
+        err = to_clipboard(text)
+        if err:
+            self.say(f"Couldn't copy ({err}).", RED)
+        else:
             self.say(f"Copied {len(text)} characters", DIM, 2.5)
-        except (OSError, subprocess.SubprocessError):
-            self.say("Couldn't copy (wl-copy failed).", RED)
 
     def open_image(self, img):
         """The picture at full size in the user's image viewer (its own scope, so closing this window leaves it open)."""
@@ -1980,11 +1999,9 @@ class View:
         last = next((e["text"] for e in reversed(self.t.entries) if e["k"] == "text"), "")
         if not last:
             return self.local(cmd, [("No reply to copy yet.", DIM)])
-        try:
-            subprocess.run(["wl-copy"], input=last, text=True, timeout=5, check=True)
-            self.local(cmd, [(f"Copied its last reply ({len(last)} characters)", GREEN)])
-        except (OSError, subprocess.SubprocessError):
-            self.local(cmd, [("Couldn't copy (wl-copy failed).", RED)])
+        err = to_clipboard(last)
+        self.local(cmd, [(f"Couldn't copy ({err}).", RED) if err else
+                         (f"Copied its last reply ({len(last)} characters)", GREEN)])
 
     # ── keys ──
     def keys(self):

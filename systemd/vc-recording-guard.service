@@ -1,0 +1,12 @@
+# Template: install.sh --recording-guard writes ~/.config/systemd/user/vc-recording-guard.service with @APP@ = the app folder.
+[Unit]
+Description=Keeps videos that are still being recorded from being lost by a delete
+
+[Service]
+ExecStart=@APP@/bin/vc-recording-guard
+Restart=always
+RestartSec=2
+Nice=5
+
+[Install]
+WantedBy=default.target

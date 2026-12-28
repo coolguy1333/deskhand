@@ -128,6 +128,17 @@ class Schedule(unittest.TestCase):
         self.assertEqual(self.app.timers, [])
         self.assertIn("30 times", said)
 
+    def test_a_brand_new_agent_can_come_back(self):
+        """Its very first COME_BACK used to crash: only agents restored after a daemon restart had back_at."""
+        mgr = types.SimpleNamespace(save=lambda: None, changed=lambda *a, **k: None)
+        with mock.patch.object(config, "STATE_DIR", self.tmp):
+            a = agents.Agent(mgr, "watch the upload", "sonnet")
+        self.assertEqual(daemon.App.schedule_followups(self.app, a), "")          # nothing asked for
+        a.followups = ({"when": "in 2 hours", "todo": "look again"}, [])
+        self.assertIn("check back", daemon.App.schedule_followups(self.app, a))
+        self.assertGreater(a.back_at, time.time() + 7000)
+        self.assertEqual([t["kind"] for t in self.app.timers], ["agent_back"])
+
 
 if __name__ == "__main__":
     unittest.main()

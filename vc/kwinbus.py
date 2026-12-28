@@ -8,6 +8,7 @@
 
 Every caller keeps its old way as a fallback: anything here may raise, and then they do it the slow way.
 """
+import contextlib
 import os
 import threading
 import time
@@ -117,3 +118,29 @@ def grab(output, timeout=3.0):
         raise RuntimeError("short picture")
     img = QImage(bytes(buf), width, height, stride, QImage.Format(int(res["format"])))
     return img.copy()                       # own the pixels (the buffer above goes away)
+
+
+@contextlib.contextmanager
+def hold(js):
+    """Keep a KWin script loaded (its signal handlers stay connected) for as long as the with-block runs."""
+    import dbus
+    with _lock:
+        b = bus()
+        tag = "vch" + str(time.time_ns())
+        d = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, tag + ".js")
+        with open(path, "w") as f:
+            f.write(js)
+        scripting = dbus.Interface(b.get_object(SERVICE, "/Scripting"), IFACE)
+        try:
+            sid = int(scripting.loadScript(path, tag, signature="ss"))
+            if sid >= 0:
+                b.get_object(SERVICE, f"/Scripting/Script{sid}").run(dbus_interface="org.kde.kwin.Script")
+        finally:
+            os.unlink(path)
+    try:
+        yield
+    finally:
+        with _lock:
+            scripting.unloadScript(tag)

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(vc-window-mirror CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_AUTORCC ON)
+find_package(Qt6 REQUIRED COMPONENTS Quick Network)
+add_executable(vc-window-mirror main.cpp mirror.qrc)
+target_link_libraries(vc-window-mirror Qt6::Quick Qt6::Network)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Linux release files in dist/ and checks them:
-#   deskhand-vX.Y.Z-linux.tar.gz  the app (bin/, vc/, panel/, shim/, kwin-hands/, systemd/, desktop/, examples/, docs/,
+#   deskhand-vX.Y.Z-linux.tar.gz  the app (bin/, vc/, panel/, shim/, kwin-hands/, mirror/, systemd/, desktop/, examples/, docs/,
 #                                      install.sh, README.md, LICENSE, VERSION); unpack and run ./install.sh
 #   deskhand_X.Y.Z_all.deb        Debian/Ubuntu package: the app in /usr/share/deskhand,
 #                                      /usr/bin/deskhand and /usr/bin/deskhand-install
@@ -23,18 +23,20 @@ version=${version#v}
 name=deskhand-v$version
 tarball=$name-linux.tar.gz
 deb=deskhand_${version}_all.deb
-contents=(bin vc panel shim kwin-hands systemd desktop examples docs install.sh README.md LICENSE VERSION)
+contents=(bin vc panel shim kwin-hands mirror systemd desktop examples docs install.sh README.md LICENSE VERSION)
 required=(bin/deskhand bin/vc-desk bin/vc-screen bin/vc-agent-view bin/vc-agent-guard bin/vc-agent-inbox
           bin/vc-launch bin/vc-cursor bin/vc-desk-view bin/vc-desk-vnc bin/vc-blank bin/vc-drive bin/vc-obs
           bin/vc-desk-mute bin/vc-game-wrap bin/vc-unity-prefs shim/ydotool
           vc/daemon.py vc/agents.py vc/config.py vc/tts_server.py panel/panel.py
           kwin-hands/build.sh kwin-hands/vchands.cpp kwin-hands/vchands.json
+          mirror/build.sh mirror/main.cpp mirror/mirror.qml vc/obs_windows.py bin/vc-recording-guard
+          systemd/vc-recording-guard.service
           systemd/deskhand.service systemd/vc-ollama.service desktop/deskhand.desktop
           examples/settings.example.json examples/agent-rules.example.md examples/howto/README.md
           install.sh README.md LICENSE VERSION)
 executables=(bin/deskhand bin/vc-desk bin/vc-screen bin/vc-agent-view bin/vc-agent-guard bin/vc-agent-inbox
              bin/vc-launch bin/vc-cursor bin/vc-desk-view bin/vc-desk-vnc bin/vc-blank bin/vc-drive bin/vc-obs
-             bin/vc-desk-mute bin/vc-game-wrap bin/vc-unity-prefs shim/ydotool kwin-hands/build.sh install.sh)
+             bin/vc-desk-mute bin/vc-game-wrap bin/vc-unity-prefs shim/ydotool kwin-hands/build.sh mirror/build.sh bin/vc-recording-guard install.sh)
 # SOURCE_DATE_EPOCH: the commit time, so the .deb is the same every time it is built from the same commit
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
 
@@ -52,7 +54,7 @@ root=$tmp/$name
 pkg=$tmp/deb
 mkdir -p "$pkg/usr/share/deskhand" "$pkg/usr/bin" "$pkg/usr/share/applications" \
          "$pkg/usr/share/doc/deskhand" "$pkg/DEBIAN"
-cp -a "$root/bin" "$root/vc" "$root/panel" "$root/shim" "$root/kwin-hands" "$root/systemd" "$root/desktop" "$root/examples" \
+cp -a "$root/bin" "$root/vc" "$root/panel" "$root/shim" "$root/kwin-hands" "$root/mirror" "$root/systemd" "$root/desktop" "$root/examples" \
       "$root/docs" "$root/install.sh" "$root/VERSION" "$pkg/usr/share/deskhand/"
 install -m644 "$root/desktop/deskhand.desktop" "$pkg/usr/share/applications/deskhand.desktop"
 install -m644 "$root/README.md" "$pkg/usr/share/doc/deskhand/README.md"

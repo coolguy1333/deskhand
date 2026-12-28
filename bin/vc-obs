@@ -6,6 +6,8 @@
   vc-obs record start | record stop
   vc-obs discord add | pick [corner] [size]           pop out, capture, crop, place (default top left, third)
   vc-obs discord move | fit | remove [corner] [size]  e.g. vc-obs discord move "bottom right" quarter
+  vc-obs window add "Spotify" [corner] [size]         any window, tab, web address ("left screen" = that whole screen)
+  vc-obs window move | remove "Spotify" [corner] [size]   |   vc-obs window list
   vc-obs call <RequestType> ['{"json": "data"}']      (any obs-websocket v5 request)
 """
 import json
@@ -13,7 +15,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-from vc import obs  # noqa: E402
+from vc import config, obs, obs_windows  # noqa: E402
 
 
 class _Loop:
@@ -24,6 +26,7 @@ class _Loop:
 class _App:
     """Stands in for the daemon: a question here means 'ask them first', so it is printed and not answered."""
     loop = _Loop()
+    cfg = config.load()
 
     def say(self, text):
         print(text)
@@ -49,6 +52,9 @@ def main(a):
         elif a[0] == "stream":
             print(obs.obs_stream(_App(), "stop")["say"])
         elif a[0] == "record":
+            if len(a) > 1 and a[1] not in ("start", "stop"):
+                print("Only: vc-obs record start | record stop (see `vc-obs status`)")
+                return 2
             r = obs.record(a[1] if len(a) > 1 else "start")
             print(r["say"] if r else "OBS isn't open (or its WebSocket is off)")
         elif a[0] == "discord":
@@ -63,6 +69,20 @@ def main(a):
                 obs._bring_in(_App(), "", obs.parse_corner(corner), obs.parse_size(size), scene, act)
             else:
                 r = obs.obs_discord_stream(_App(), act, corner=corner, size=size)
+                print(r["say"], r.get("detail", ""))
+        elif a[0] == "window":
+            act = a[1] if len(a) > 1 else "list"
+            what, corner, size = ([x for x in a[2:] if not x.startswith("--")] + ["", "", ""])[:3]
+            if act == "add":
+                with obs.connect(start=True) as o:
+                    if o.call("GetStreamStatus")["outputActive"] and "--user-said-yes" not in a:
+                        print("Refused: the user is live. Ask before putting a window on the stream.")
+                        return 2
+                    scene = obs.current_scene(o)
+                obs_windows._add(_App(), what, "screen" if what.endswith(" screen") else "", obs.parse_corner(corner)
+                                 if corner else None, obs.parse_size(size) if size else None, scene)
+            else:
+                r = obs_windows.obs_window(_App(), act, what=what, corner=corner, size=size)
                 print(r["say"], r.get("detail", ""))
         elif a[0] == "call":
             with obs.connect() as o:

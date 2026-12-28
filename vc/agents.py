@@ -470,6 +470,8 @@ class Agent:
         self.desk = None                # its agent desk (1..agent_desks setting), given at each run
         self.stream = None              # its event file for the current run
         self.run_n = 0
+        self.back_at, self.back_todo, self.back_n = 0, "", 0      # when it comes back by itself, for what, how often it did
+        self.followups = (None, [])     # COME_BACK / REMIND_USER lines of its last report
         self._stop = False
         # spoken progress updates while it works
         self.note = None                # latest UPDATE line the agent wrote that has not been spoken yet

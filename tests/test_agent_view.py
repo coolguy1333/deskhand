@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
 import unittest
 
@@ -418,14 +419,32 @@ class Extras(unittest.TestCase):
         v.refresh()
         y = next(i for i, x in enumerate(v.frame) if isinstance(x, str) and "alpha" in P(x))
         got = []
-        old, vv.subprocess.run = vv.subprocess.run, lambda cmd, **k: got.append((cmd, k.get("input")))
+        old, vv.to_clipboard = vv.to_clipboard, lambda t: got.append(t)
         try:
             v.handle(f"\x1b[<0;3;{y + 1}M\x1b[<32;12;{y + 1}M\x1b[<0;12;{y + 1}m")
         finally:
-            vv.subprocess.run = old
-        self.assertEqual(got, [(["wl-copy"], "alpha beta")])
+            vv.to_clipboard = old
+        self.assertEqual(got, ["alpha beta"])
         self.assertEqual(P(vv.hilite("\033[1mabc\033[0mdef", 1, 4)), "abcdef")
         self.assertIn("\033[7m", vv.hilite("abcdef", 1, 4))
+
+    def test_clipboard_klipper_first_then_wl_copy(self):
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        sent, ran = [], []
+        good = NS(SessionBus=lambda: NS(call_blocking=lambda *a, **k: sent.append(a[-1][0])))
+
+        def missing(*a, **k):
+            raise FileNotFoundError("wl-copy")
+        with mock.patch.dict(sys.modules, {"dbus": good}), mock.patch.object(vv.subprocess, "run", missing):
+            self.assertIsNone(vv.to_clipboard("héllo\n-x"))
+        self.assertEqual(sent, ["héllo\n-x"])
+        with mock.patch.dict(sys.modules, {"dbus": None}):
+            with mock.patch.object(vv.subprocess, "run", lambda c, **k: ran.append((c, k["input"]))):
+                self.assertIsNone(vv.to_clipboard("a"))
+            with mock.patch.object(vv.subprocess, "run", missing):
+                self.assertIn("isn't installed", vv.to_clipboard("a"))
+        self.assertEqual(ran, [(["wl-copy"], "a")])
 
     def test_bang_runs_a_shell_command_and_is_not_sent(self):
         v = view()

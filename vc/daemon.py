@@ -21,7 +21,7 @@ import urllib.request
 from . import agents, brain, config, extras, intent, llm, sessions, tools, usage
 from . import borrow, sleepwatch
 from . import spotify  # noqa: F401  registers its tools
-from . import obs  # noqa: F401  registers its tools (Twitch, Discord stream)
+from . import obs, obs_windows  # noqa: F401  registers their tools (streaming, a Discord stream, windows/tabs in OBS)
 from .tools import TOOLS, fail, ok, tool
 
 SETTABLE = ("wake_words", "hold_mode", "double_press", "voice_enabled", "voice", "voice_speed", "agent_model",
@@ -607,6 +607,8 @@ class App:
     def _timer_tick(self, n, cloud_was_ok):
         if n % 3600 == 0:
             threading.Thread(target=self.tidy, daemon=True).start()
+        if n % 15 == 0:
+            threading.Thread(target=obs_windows.tidy, daemon=True).start()
         if n % 30 == 0:
             threading.Thread(target=self.desk_idle_check, daemon=True).start()
             threading.Thread(target=sleepwatch.housekeep, args=(self,), daemon=True).start()
@@ -799,7 +801,7 @@ class App:
                 "Monitors: left = the side one, main = the big one."
                 + (f" Home: {self.cfg['weather']['name']}." if (self.cfg.get("weather") or {}).get("name") else "")
                 + "\n"
-                + self.agents_brief() + self.context_brief())
+                + obs_windows.brief() + self.agents_brief() + self.context_brief())
 
     def context_brief(self):
         """what was just said ALOUD and by whom, whether the user was
@@ -1332,7 +1334,9 @@ class App:
         low = text.lower()
         if plan.get("by") and plan["by"] == self.cfg.get("local_model"):
             plan = self.local_rails(plan, text, hint)
-        together = {st["tool"] for st in plan["steps"]} == {"obs_record", "obs_discord_stream"}   # "record
+        in_obs = ("obs_discord_stream", "obs_window")
+        used = {st["tool"] for st in plan["steps"]}
+        together = "obs_record" in used and len(used) > 1 and used <= {"obs_record", *in_obs}   # "record
         # with/including/and X's stream" is one ask with two steps: the brain only plans both when the stream is named
         if len(plan["steps"]) > 1 and not together and not re.search(
                 r"\b(and|then|also|plus|after that|both|everything)\b|,", low):
@@ -1367,10 +1371,10 @@ class App:
                 if not to or "deskhand" not in (to.task + " " + to.title).lower():
                     st["tool"], st["args"] = "agent", {"task": text + self.CHANGE_ME}
         steps = [x for x in (self.plan_step(s, text, hint, len(plan["steps"]) == 1) for s in plan["steps"]) if x]
-        names = [n for n, _ in steps]                # "record with X's stream" = stream FIRST, then record
-        if "obs_discord_stream" in names and any(n == "obs_record" and (a.get("action") or "start") == "start"
-                                                 for n, a in steps):
-            steps = [(n, dict(a, record=True) if n == "obs_discord_stream" else a) for n, a in steps
+        adds = any(n in in_obs and (a.get("action") or "add") == "add" for n, a in steps)
+        # "record with X's stream" = stream FIRST, then record (only an add starts the recording itself)
+        if adds and any(n == "obs_record" and (a.get("action") or "start") == "start" for n, a in steps):
+            steps = [(n, dict(a, record=True) if n in in_obs and (a.get("action") or "add") == "add" else a) for n, a in steps
                      if not (n == "obs_record" and (a.get("action") or "start") == "start")]
         if hint and hint[0] in ("remember", "forget", "memories", "note", "timer", "alarm", "timer_cancel", "power",
                                 "undo", "repeat", "lock", "briefing", "help") and len(steps) == 1 and steps[0][0] != hint[0] \
