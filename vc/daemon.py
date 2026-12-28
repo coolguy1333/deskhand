@@ -347,9 +347,13 @@ class App:
         self._save_timers()
 
     def cancel_timers(self, label="", kind=""):
+        said = "" if re.search(r"second|minute|hour", label, re.I) else re.sub(r"\D", "", label)    # "the 11:57 alarm"
+
         def hit(t):
             if label:
-                return label.lower() in t["label"].lower()
+                at = re.sub(r"\D", "", t.get("at") or "")
+                return label.lower() in t["label"].lower() or \
+                    bool(said and at and at in (said, said + "00") and kind in ("", t.get("kind", "timer")))
             return not kind or t.get("kind", "timer") == kind
         keep = [t for t in self.timers if not hit(t)]
         n = len(self.timers) - len(keep)

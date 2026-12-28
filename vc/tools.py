@@ -1043,7 +1043,7 @@ def alarm(app, at="", label="", **_):
     if not sec:
         return fail("What time should the alarm be?")
     tid = app.add_timer(sec, label, kind="alarm", at=nice)
-    day = "" if sec < 20 * 3600 and time.localtime(time.time() + sec).tm_mday == time.localtime().tm_mday else " tomorrow"
+    day = "" if time.localtime(time.time() + sec).tm_mday == time.localtime().tm_mday else " tomorrow"
     return ok(f"{'Reminder' if label else 'Alarm'} set for {nice}{day}", undo=lambda: app.cancel_timer(tid))
 
 
@@ -1136,7 +1136,7 @@ def timer_list(app, **_):
                          sleepwatch.describe(t) if t.get("kind") == "sleepwatch" else
                          f"{t['label'].replace('Back: ', '', 1)} checks back at {t.get('at')}" if t.get("kind") == "agent_back" else
                          f"{spoken_duration(max(0, t['due'] - time.time()))} left")
-                        + (f" for {t['label']}" if t["label"] and t.get("kind") != "sleepwatch" else "") for t in ts))
+                        + (f" for {t['label']}" if t["label"] and t.get("kind") not in ("sleepwatch", "agent_back") else "") for t in ts))
 
 
 # ---------------------------------------------------------------- last answer

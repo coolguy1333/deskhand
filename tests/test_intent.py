@@ -1,7 +1,9 @@
 """Matcher tests: python3 -m unittest discover -s tests"""
 import os
 import sys
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vc import intent, tools  # noqa: E402
@@ -106,6 +108,35 @@ class Matcher(unittest.TestCase):
         self.assertEqual(tools.parse_duration("90 seconds"), 90)
         self.assertEqual(tools.parse_clock("7 in the morning")[1], "7:00 a.m.")
         self.assertEqual(tools.parse_clock("423 pm")[1], "4:23 p.m.")
+
+    def test_alarm_says_the_right_day(self):
+        """just after midnight, 11:58 pm is today, however many hours away; 12:10 am at 11 pm is tomorrow"""
+        said = {}
+        for now, at in ((time.mktime((2030, 5, 6, 0, 44, 0, 0, 0, -1)), "11:58 pm"),
+                        (time.mktime((2030, 5, 6, 23, 0, 0, 0, 0, -1)), "12:10 am")):
+            clock = mock.Mock(wraps=time)
+            clock.time.return_value = now
+            clock.localtime.side_effect = lambda t=None, now=now: time.localtime(now if t is None else t)
+            with mock.patch.object(tools, "time", clock):
+                said[at] = tools.alarm(mock.Mock(), at=at)["say"]
+        self.assertEqual(said, {"11:58 pm": "Alarm set for 11:58 p.m.", "12:10 am": "Alarm set for 12:10 a.m. tomorrow"})
+
+    def test_cancel_an_alarm_by_its_time(self):
+        from vc.daemon import App
+        def left(label, kind=""):
+            d = mock.Mock(timers=[{"kind": "alarm", "label": "", "at": "11:57 p.m."}, {"kind": "alarm", "label": "", "at": "7:00 a.m."},
+                                  {"kind": "agent_back", "label": "Back: print", "at": "11:57 a.m."}, {"kind": "timer", "label": "pizza"}])
+            App.cancel_timers(d, label, kind)
+            return [t.get("at") or t["label"] for t in d.timers]
+        self.assertEqual(left("11 57", "alarm"), ["7:00 a.m.", "11:57 a.m.", "pizza"])
+        self.assertEqual(left("7 am", "alarm"), ["11:57 p.m.", "11:57 a.m.", "pizza"])
+        self.assertEqual(left("pizza"), ["11:57 p.m.", "7:00 a.m.", "11:57 a.m."])
+        self.assertEqual(len(left("7 minute", "timer")), 4)
+
+    def test_timer_list_names_an_agent_once(self):
+        app = mock.Mock()
+        app.list_timers.return_value = [{"kind": "agent_back", "label": "Back: Check the print", "at": "2:11 a.m.", "due": 0}]
+        self.assertEqual(tools.timer_list(app)["say"], "Check the print checks back at 2:11 a.m.")
 
 
 if __name__ == "__main__":
