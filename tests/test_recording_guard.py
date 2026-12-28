@@ -18,6 +18,7 @@ for i in range(100000):
 
 class Guard(unittest.TestCase):
     def setUp(self):
+        os.makedirs(os.path.expanduser("~/.cache"), exist_ok=True)
         t = tempfile.TemporaryDirectory(dir=os.path.expanduser("~/.cache"))
         self.addCleanup(t.cleanup)
         self.d, self.v = t.name, t.name + "/a b.mp4"
