@@ -247,6 +247,9 @@ def key_names(text):
     return out
 
 
+HOLD = hands.PRESS / 1000           # a slow game looks once a frame: a press shorter than one is never seen
+
+
 class Pointer:
     """A virtual absolute pointer + keyboard. KWin maps its range onto the whole desktop, so a position is exact.
     the device lives in vc-pointer (vc/pointerd.py) between runs, so no 0.3 s wait for a new device each
@@ -332,6 +335,7 @@ class Pointer:
             if i:
                 time.sleep(0.04)
             self.button(code, True)
+            time.sleep(HOLD)
             self.button(code, False)
 
     def wheel(self, clicks):
@@ -343,6 +347,7 @@ class Pointer:
         codes = [self.e.ecodes[n] for n in key_names(text)]
         for c in codes:
             self.button(c, True)
+        time.sleep(HOLD)
         for c in reversed(codes):
             self.button(c, False)
 
@@ -649,7 +654,7 @@ class Session:
                 time.sleep(0.04)
             p.move(gx, gy)
             if cmd in ("click", "drag"):
-                time.sleep(0.06)
+                time.sleep(HOLD)
             self.parked = cmd == "move"
             self.acted_at = (gx, gy)
             if cmd == "click":

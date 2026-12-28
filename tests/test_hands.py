@@ -68,5 +68,26 @@ class Answers(unittest.TestCase):
             hands.keys("{w}", ks)
 
 
+class SlowGame(unittest.TestCase):
+    """A game at 18 fps looks at the mouse and keys every 55 ms: a shorter press is never seen."""
+    def test_presses_last_longer_than_a_frame(self):
+        import importlib.machinery
+        import importlib.util
+        import time
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for tool, cls in (("vc-screen", "Pointer"), ("vc-desk", "Desk")):
+            ld = importlib.machinery.SourceFileLoader(tool.replace("-", "_") + "_slow", os.path.join(root, "bin", tool))
+            m = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld))
+            ld.exec_module(m)
+            C = getattr(m, cls)
+            p, seen = C.__new__(C), []
+            p.button = lambda code, down, seen=seen: seen.append((down, time.monotonic()))
+            p.click(1, 2)
+            for a, b in ((0, 1), (2, 3)):
+                self.assertTrue(seen[a][0] and not seen[b][0])
+                self.assertGreater(seen[b][1] - seen[a][1], 0.08, tool)
+            self.assertLess(seen[2][1] - seen[0][1], 0.35, "still a double click")
+
+
 if __name__ == "__main__":
     unittest.main()

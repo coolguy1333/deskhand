@@ -97,6 +97,7 @@ NOSTRIP = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getu
                        "desk-nostrip" + ("" if DESK == 1 else f"-{DESK}"))   # a game desk is exactly W x H
 ACT_CLASS = "vc-desk-activity"
 DISPLAY = f":{NUM}"
+HOLD = 0.09                      # s a button or key stays down: a slow game looks once a frame (18 fps = 55 ms)
 TITLE = f"Xwayland on :{NUM}"
 RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 OUT = os.environ.get("VC_SCREEN_DIR") or os.path.join(RUN, "screen")
@@ -330,6 +331,7 @@ class Desk:
             if i:
                 time.sleep(0.03)
             self.button(b, True)
+            time.sleep(HOLD)
             self.button(b, False)
 
     ALIAS = {"ctrl": "Control_L", "control": "Control_L", "shift": "Shift_L", "alt": "Alt_L", "super": "Super_L",
@@ -381,6 +383,7 @@ class Desk:
             for c in codes:
                 self.press(c, True)
                 time.sleep(0.02)
+            time.sleep(HOLD)
             for c in reversed(codes):
                 self.press(c, False)
                 time.sleep(0.02)
