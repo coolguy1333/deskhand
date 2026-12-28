@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.6.0](https://github.com/coolguy1333/deskhand/compare/v1.5.0...v1.6.0) (2026-12-28)
+
+
+### Features
+
+* put any window or browser tab in OBS by voice ([139fc9d](https://github.com/coolguy1333/deskhand/commit/139fc9deb18633720e90a93bd1a56abfaac422ba))
+* put any window or browser tab in OBS by voice ([c42bcbf](https://github.com/coolguy1333/deskhand/commit/c42bcbfec53fc7d0c686799f4a25d97a369da702))
+
+
+### Bug Fixes
+
+* copy from the agent view through Klipper first ([2ab98e6](https://github.com/coolguy1333/deskhand/commit/2ab98e68a1ab65f4861acb76126d4eca9b004033))
+* let a brand-new agent come back later ([b92b58f](https://github.com/coolguy1333/deskhand/commit/b92b58fde80f15e2a918927f72da22993a421103))
+
 ## [1.5.0](https://github.com/coolguy1333/deskhand/compare/v1.4.0...v1.5.0) (2026-12-28)
 
 
