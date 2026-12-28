@@ -19,7 +19,7 @@ import types
 import urllib.request
 
 from . import agents, brain, config, extras, intent, llm, sessions, tools, usage
-from . import borrow, sleepwatch
+from . import borrow, sleepwatch, stall
 from . import spotify  # noqa: F401  registers its tools
 from . import obs, obs_windows  # noqa: F401  registers their tools (streaming, a Discord stream, windows/tabs in OBS)
 from .tools import TOOLS, fail, ok, tool
@@ -76,6 +76,7 @@ class App:
         self._hist_id = 0
         self.how = None
         self._progress_busy = False       # a progress update is being worked out
+        self._stall_busy = False
         self._load_history()
 
     # ------------------------------------------------------------------ events / state
@@ -536,6 +537,35 @@ class App:
         finally:
             self._progress_busy = False
 
+    def stall_check(self):
+        """Look at agents that have been silent for 3 minutes; speak only when one looks stuck (vc/stall.py)."""
+        if self._stall_busy:
+            return
+        self._stall_busy = True
+        try:
+            for a in [x for x in self.agents.agents if x.status == "running"]:
+                quiet = stall.silent_for(a)
+                if quiet < stall.SILENT:
+                    a.stall_next = 0
+                    continue
+                if time.time() < getattr(a, "stall_next", 0):
+                    continue
+                a.stall_next = time.time() + stall.AGAIN
+                text = stall.check(a, self.cfg)
+                if not text or a.status != "running" or stall.silent_for(a) < stall.SILENT:
+                    continue
+                if self._busy_talking():
+                    a.stall_next = 0                       # tell the user when the talking is over
+                    continue
+                a.stall_next = time.time() + 1800          # once per silence is enough
+                log(f"stall check [{a.id}]: {text}")
+                if not self._user_away():
+                    self.say(f"{a.title}: {text}", who=a.title)
+        except Exception as e:  # noqa: BLE001
+            log(f"stall check failed: {type(e).__name__}: {e}")
+        finally:
+            self._stall_busy = False
+
     def _run_checkin(self, t):
         """A repeating check-in is due: schedule the next one, then start a short agent that looks and speaks."""
         now = time.time()
@@ -620,6 +650,7 @@ class App:
             threading.Thread(target=obs_windows.tidy, daemon=True).start()
         if n % 30 == 0:
             threading.Thread(target=self.desk_idle_check, daemon=True).start()
+            threading.Thread(target=self.stall_check, daemon=True).start()
             threading.Thread(target=sleepwatch.housekeep, args=(self,), daemon=True).start()
         if n % 20 == 0:
             now_ok = llm.cloud_ok()
