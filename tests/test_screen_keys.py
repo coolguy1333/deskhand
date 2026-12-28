@@ -105,5 +105,96 @@ class OnlyIn(unittest.TestCase):
         self.assertEqual(self.asked, [])
 
 
+class PointerGoesHome(unittest.TestCase):
+    """The user's pointer ends where their own hand left it."""
+    SCR = {"left": {"x": 0, "y": 0, "w": 1000, "h": 1000, "f": 1}, "main": {"x": 1000, "y": 0, "w": 2000, "h": 1000, "f": 1}}
+
+    def setUp(self):
+        test = self
+        self.at, self.pressed = [400, 500], []
+
+        class P:
+            e = mock.Mock()
+
+            def move(self, x, y):
+                test.at[:] = [x, y]
+
+            def click(self, code, times=1):
+                test.pressed.append(tuple(test.at))
+
+            def close(self):
+                pass
+        s = self.s = vs.Session(self.SCR)
+        s.begin = s.note_before = lambda *a, **k: None
+        s.point = lambda *a, **k: False
+        s._finish = lambda picture: self.seen.append(tuple(self.at))
+        self.seen = []
+        bor = mock.MagicMock(agent=True, after=None, target=None)
+        bor.hidden_by_mine.return_value = False
+
+        def take(cmd):
+            s.bor, s.took = bor, 1e12
+        s.take = take
+        s.pointer = lambda: setattr(s, "p", s.p or P()) or s.p
+        for q in (mock.patch.object(vs, "cursor", lambda: list(self.at)), mock.patch.object(vs, "ghost", lambda *a, **k: None),
+                  mock.patch.object(vs, "to_global", lambda scr, n, x, y: (scr[n]["x"] + int(x), int(y))),
+                  mock.patch.object(vs, "save_target", lambda w: None),
+                  mock.patch.dict(os.environ, {"VC_SCREEN_DIR": "/nonexistent/screen"})):
+            q.start()
+            self.addCleanup(q.stop)
+        os.environ.pop("VC_KEEP_POINTER", None)
+
+    def test_after_a_click(self):
+        self.s.run("click", ["main", "50", "60"], set())
+        self.s.finish()
+        self.assertEqual((self.pressed, self.at), ([(1050, 60)], [400, 500]))
+
+    def test_after_hovering_and_the_picture_shows_the_hover(self):
+        self.s.run("move", ["main", "50", "60"], set())
+        self.s.finish()
+        self.assertEqual((self.seen, self.at), ([(1050, 60)], [400, 500]))
+
+    def push(self, dx, dy):
+        """The user's hand moves the mouse while the agent's pointer waits to press."""
+        def guard(points=None, wid=None):
+            self.at[0] += dx
+            self.at[1] += dy
+        self.s.guard = guard
+
+    def test_the_users_movement_is_kept_and_the_click_still_hits(self):
+        self.push(-94, 65)
+        self.s.run("click", ["main", "500", "300"], set())
+        self.s.finish()
+        self.assertEqual((self.pressed, self.at), ([(1500, 300)], [306, 565]))
+
+    def test_never_off_the_desktop(self):
+        self.push(-900, 0)
+        self.s.run("click", ["main", "1500", "300"], set())
+        self.s.finish()
+        self.assertEqual(self.at, [0, 500])
+
+    def test_after_hovering_and_waiting(self):
+        with mock.patch.object(vs.time, "sleep", lambda t: None):
+            self.s.run("move", ["main", "50", "60"], set())
+            self.s.run("wait", ["1"], set())
+            self.s.finish()
+        self.assertEqual((self.seen, self.at), ([(1050, 60)], [400, 500]))
+
+    def test_a_named_window_has_the_focus_before_the_pointer_arrives(self):
+        self.s.only, order = "game", []
+        real = self.s.place
+        self.s.place = lambda x, y: order.append("pointer") or real(x, y)
+        with mock.patch.object(vs, "kwin", lambda js: ['{"cls": "game", "title": "", "id": "w1"}']), \
+                mock.patch.object(vs.borrow, "activate", lambda w: order.append(w)):
+            self.s.run("click", ["main", "50", "60"], set())
+        self.assertEqual((order[:2], self.pressed), (["w1", "pointer"], [(1050, 60)]))
+
+    def test_given_back_during_a_wait(self):
+        with mock.patch.object(vs.time, "sleep", lambda t: self.seen.append(tuple(self.at)) if t == 7 else None):
+            self.s.run("click", ["main", "50", "60"], set())
+            self.s.run("wait", ["7"], set())
+        self.assertEqual(self.seen, [(400, 500)])
+
+
 if __name__ == "__main__":
     unittest.main()

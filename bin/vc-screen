@@ -216,6 +216,17 @@ def middle(scr, name=None):
     return s["x"] + s["w"] // 2, s["y"] + s["h"] // 2
 
 
+def nearest(scr, x, y):
+    """The point itself, or the closest one that is on a screen."""
+    best = None
+    for q in scr.values():
+        nx, ny = min(max(x, q["x"]), q["x"] + q["w"] - 1), min(max(y, q["y"]), q["y"] + q["h"] - 1)
+        d = (nx - x) ** 2 + (ny - y) ** 2
+        if best is None or d < best[0]:
+            best = (d, (nx, ny))
+    return best[1] if best else (x, y)
+
+
 def which_screen(scr, gx, gy):
     for n, s in scr.items():
         if s["x"] <= gx < s["x"] + s["w"] and s["y"] <= gy < s["y"] + s["h"]:
@@ -535,6 +546,8 @@ class Session:
         self.gave_back = None
         self.clicked = False                # an agent picked a window in this run
         self.scr, self.p, self.home, self.touched, self.parked = scr, None, None, [], False
+        self.hit = None                     # the window --in found at the point
+        self.put = None                     # where the pointer was put last
         self.bor = None
         self.desktop_key = False            # alt+tab, super...: meant for the desktop, not for a window
         self.real = False                   # --real: the old way on purpose
@@ -644,17 +657,17 @@ class Session:
                 "const g = w.frameGeometry; if (w.minimized || w.hidden || w.deleted || (w.excludeFromCapture && !w.caption) || "
                 "(w.desktops.length && !w.desktops.includes(workspace.currentDesktop)) || "
                 "p[0] < g.x || p[1] < g.y || p[0] >= g.x + g.width || p[1] >= g.y + g.height) continue; "
-                "hit = {cls: String(w.resourceClass), title: String(w.caption), desk: w.desktopWindow}; } "
+                "hit = {cls: String(w.resourceClass), title: String(w.caption), desk: w.desktopWindow, id: String(w.internalId)}; } "
                 "out(JSON.stringify(hit)); }" % json.dumps([[float(x), float(y)] for x, y in points]))]
         want = self.only.lower()
         bad = [w for w in there if want != w["cls"].lower() and want not in w["title"].lower()]
         if there and not bad:
+            self.hit = there[0].get("id")
             return
         w = bad[0] if bad else {"cls": "", "title": ""}
         what = "the bare desktop" if w.get("desk") else f"[{w['cls']}] {w['title'][:70]}" if w["cls"] or w["title"] else "nothing"
         if self.p is not None:
-            if self.home:
-                self.p.move(*self.home)
+            self.give_pointer()
             self.p.close()
             self.p = None
         self.end(save=False)
@@ -667,6 +680,8 @@ class Session:
     def breathe(self):
         """Between the steps of a long chain: hand everything back, the next step takes it again."""
         if self.bor is not None and self.bor.agent and time.time() - self.took > self.BURST:
+            if not self.parked:
+                self.give_pointer()
             self.end()
 
     def pointer(self):
@@ -676,12 +691,47 @@ class Session:
 
     def remember(self):
         if self.home is None:
-            self.home = cursor()            # where their own pointer is, to put it back afterwards
+            self.home, self.put = cursor(), None        # where the user's own pointer is, to put it back afterwards
+
+    def drift(self):
+        """The user's mouse is never held. What it moved since the pointer was put somewhere belongs to the user's own place:
+        without this it jumped back to where it was before the action. -> True when it moved"""
+        if self.put is None or self.home is None:
+            return False
+        x, y = cursor()
+        dx, dy = x - self.put[0], y - self.put[1]
+        if abs(dx) < 2 and abs(dy) < 2:
+            return False
+        self.home = nearest(self.scr, self.home[0] + dx, self.home[1] + dy)
+        self.put = (x, y)
+        return True
+
+    def place(self, x, y):
+        """Put the pointer here, and keep count of what the user's own mouse did since the last time."""
+        self.drift()
+        self.p.move(x, y)
+        self.put = (x, y)
+
+    def aim(self, x, y):
+        """Right before a press: is it still on the target? Their hand may have pushed it off."""
+        if self.drift():
+            self.p.move(x + 1, y)                       # (the kernel drops a position equal to the last one sent)
+            self.p.move(x, y)
+            self.put = (x, y)
+
+    def give_pointer(self):
+        """The user's pointer back, moved by what the user's mouse did meanwhile."""
+        if self.p is not None and self.home and not os.environ.get("VC_KEEP_POINTER"):   # vc-drive: keep it on the app
+            self.drift()
+            self.p.move(*self.home)
+            self.home = self.put = None
 
     def run(self, cmd, a, flags):
         scr = self.scr
         self.real = "--real" in flags
         if cmd == "wait":
+            if not self.parked:                  # (after a `move` it waits for a tooltip: the pointer stays)
+                self.give_pointer()
             self.end()                       # never hold their input through a wait
         else:
             self.begin(cmd)
@@ -706,6 +756,11 @@ class Session:
             if self.point(cmd, gx, gy, a, flags, name, doing):
                 return
             self.take(cmd)
+            if self.only and cmd != "move":
+                # a game drops a click that also gives it the focus: focus first, then the pointer, then the press
+                self.guard(spots)
+                if self.hit:
+                    borrow.activate(self.hit)
             first = self.p is None
             p = self.pointer()
             e = p.e
@@ -715,15 +770,16 @@ class Session:
             if cmd in ("click", "drag"):
                 # a game can miss one jump of the pointer, above all one from another
                 # screen, and then clicks where it last saw it. Arrive with a small second move first.
-                p.move(gx + 6, gy + 6)
+                self.place(gx + 6, gy + 6)
                 time.sleep(0.04)
-            p.move(gx, gy)
+            self.place(gx, gy)
             if cmd in ("click", "drag"):
                 time.sleep(HOLD)
             self.parked = cmd == "move"
             self.acted_at = (gx, gy)
             if cmd != "move":
                 self.guard(spots)
+                self.aim(gx, gy)
             if cmd == "click":
                 code = e.BTN_RIGHT if "--right" in flags else e.BTN_MIDDLE if "--middle" in flags else e.BTN_LEFT
                 ghost(scr, gx, gy, click=True, label=doing)
@@ -735,6 +791,7 @@ class Session:
                 time.sleep(0.15)
                 ghost(scr, tx, ty, label=doing)
                 p.glide(gx, gy, tx, ty, 20)
+                self.put = (tx, ty)
                 time.sleep(0.15)
                 p.button(e.BTN_LEFT, False)
                 self.clicked = True
@@ -827,9 +884,19 @@ class Session:
     def finish(self, picture=True):
         if getattr(self, "refused", False):
             return                              # nothing was done: no "ok", no picture
+        done = False
         if self.p is not None:
-            if self.home and not self.parked and not os.environ.get("VC_KEEP_POINTER"):   # vc-drive: keep it on the app
-                self.p.move(*self.home)         # hand their pointer back
+            hover = self.parked and bool(os.environ.get("VC_SCREEN_DIR"))
+            if hover and picture:                        # an agent hovers to see a tooltip: picture first, then hand it back
+                if self.bor is not None and not self.bor.hidden_by_mine():
+                    self.end()
+                try:
+                    self._finish(True)
+                finally:
+                    self.give_pointer()
+                done = True
+            elif hover or not self.parked:
+                self.give_pointer()
             self.p.close()
         # waiting for the picture kept the user's keyboard for a second or more per click. When the user's window does not
         # cover the agent's (another screen), the user gets everything back first. Otherwise:
@@ -838,7 +905,8 @@ class Session:
         if self.bor is not None and not self.bor.hidden_by_mine():
             self.end()
         try:
-            self._finish(picture)
+            if not done:
+                self._finish(picture)
         finally:
             self.end()
             if self.gave_back:
@@ -1044,7 +1112,7 @@ def main():
         try:
             ses.run(cmd, a, flags)
         finally:
-            ses.finish(not no_shot and cmd not in ("move", "wait"))
+            ses.finish(not no_shot and (cmd not in ("move", "wait") or cmd == "move" and bool(os.environ.get("VC_SCREEN_DIR"))))
     else:
         die(f"unknown command {cmd}; run vc-screen help")
 
