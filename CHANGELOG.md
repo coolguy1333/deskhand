@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.2](https://github.com/coolguy1333/deskhand/compare/v1.6.1...v1.6.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* cancelling a check-back also tells the agent ([2f525b5](https://github.com/coolguy1333/deskhand/commit/2f525b555e0b01c89ad26e8a73315387be65fd6b))
+* cancelling a check-back also tells the agent ([a9bf728](https://github.com/coolguy1333/deskhand/commit/a9bf7280fc3708dfc3b38924cf310d7410fc0b25))
+
 ## [1.6.1](https://github.com/coolguy1333/deskhand/compare/v1.6.0...v1.6.1) (2026-12-28)
 
 
