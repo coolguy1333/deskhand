@@ -6,7 +6,14 @@ here="$(cd "$(dirname "$0")" && pwd)"
 "$here/../build.sh"
 "$here/build.sh"
 R="$(mktemp -d /tmp/vch.XXXX)"              # short: socket paths may not be longer than ~100 characters
-trap 'kill $kw 2>/dev/null; rm -rf "$R"' EXIT
+finish() {
+    pkill -TERM -P "$kw" 2>/dev/null || true
+    sleep 1
+    fusermount3 -uz "$R/run/doc" 2>/dev/null || true       # the document portal of the private D-Bus
+    rm -rf "$R"
+}
+kw=0
+trap finish EXIT
 mkdir -p "$R/run" "$R/home/.config" "$R/plug/kwin/plugins"
 chmod 700 "$R/run"
 cp "$here"/../build/*.so "$here"/build/*.so "$R/plug/kwin/plugins/"
@@ -17,7 +24,7 @@ export HOME=$R/home XDG_RUNTIME_DIR=$R/run XDG_CONFIG_HOME=$R/home/.config XDG_D
 unset VC_AGENT_WORK VC_SCREEN_DIR VC_AGENT_INBOX SESSION_MANAGER XAUTHORITY WAYLAND_DISPLAY DISPLAY
 X
 # shellcheck disable=SC2016
-printf '#!/bin/bash\necho "$DISPLAY" > %s/x\nsleep infinity\n' "$R" > "$R/child"
+printf '#!/bin/bash\necho "$DISPLAY" > %s/x\nwhile [ -d %s ]; do sleep 1; done\n' "$R" "$R" > "$R/child"
 chmod +x "$R/child"
 start() {
     rm -f "$R/x"
