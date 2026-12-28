@@ -12,6 +12,7 @@ drops a grab by itself if the process dies.
 import os
 import select
 import subprocess
+import sys
 import threading
 import time
 
@@ -394,9 +395,11 @@ class Borrow:
     def __init__(self, target=None, hold=True, typing=False):
         self.target, self.hold, self.agent = target, Hold(typing=typing) if hold else None, typing
         self.mine = self.after = None
+        self.stamp = ""
         self.missed = False
 
     def __enter__(self):
+        self.stamp = new_burst() if self.agent else ""
         self.busy = self.agent or idle_ms() < 60_000      # an agent always gives the focus back
         if self.hold:
             self.hold.__enter__()
@@ -432,3 +435,57 @@ class Borrow:
         now = active() if self.mine and self.after else None
         if now and now["id"] != self.mine["id"] and now["id"] in (self.after["id"], self.target):
             activate(self.mine["id"])
+        if now:
+            self._watch()
+
+    def _watch(self):
+        """For LATE more seconds, in a process of its own (the action itself is over): see give_back_late."""
+        try:
+            subprocess.Popen([sys.executable, "-m", "vc.borrow", "late", self.mine["id"], self.after["id"], self.stamp],
+                             cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass
+
+
+LATE = 1.5            # s after a burst in which a window may still take the focus by itself
+BURST_FILE = os.path.join(RUN, "last-burst")
+
+
+def new_burst():
+    """A burst begins: whatever still watches over the last one stops. -> its stamp"""
+    stamp = str(time.time_ns())
+    try:
+        with open(BURST_FILE, "w") as f:
+            f.write(stamp)
+    except OSError:
+        pass
+    return stamp
+
+
+def _over(wid):
+    """Is the pointer on this window?"""
+    return kwin("for (const w of workspace.windowList()) if (String(w.internalId) === '%s') { const g = w.frameGeometry, "
+                "c = workspace.cursorPos; if (c.x >= g.x && c.y >= g.y && c.x < g.x + g.width && c.y < g.y + g.height) "
+                "out('yes'); }" % wid) == ["yes"]
+
+
+def give_back_late(mine, theirs, stamp, late=None):
+    """A game took the focus back a second after a click; the next click then took the game for the user's window and
+    nobody gave the focus back. Until the next burst begins: that window has the focus again -> back to the user's own."""
+    end = time.time() + (LATE if late is None else late)
+    while time.time() < end:
+        try:
+            if open(BURST_FILE).read() != stamp:
+                return
+        except OSError:
+            return
+        if (active() or {}).get("id") == theirs != mine:
+            if _over(theirs):                       # the user's own pointer is on it: they went there themselves
+                return
+            activate(mine)
+        time.sleep(0.08)
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["late"]:
+    give_back_late(*sys.argv[2:5])
