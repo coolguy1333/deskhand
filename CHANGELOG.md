@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.5](https://github.com/coolguy1333/deskhand/compare/v1.7.4...v1.7.5) (2026-12-28)
+
+
+### Bug Fixes
+
+* keep an agent's screen permission across a restart ([487080b](https://github.com/coolguy1333/deskhand/commit/487080bbffb1ff84e0d698f9fd4e88f620d9293e))
+* keep an agent's screen permission across a restart ([669d38b](https://github.com/coolguy1333/deskhand/commit/669d38b3b8a302631a9bf37b54a3342bf24cd57c))
+
 ## [1.7.4](https://github.com/coolguy1333/deskhand/compare/v1.7.3...v1.7.4) (2026-12-28)
 
 
