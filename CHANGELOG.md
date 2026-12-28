@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.7.0](https://github.com/coolguy1333/deskhand/compare/v1.6.4...v1.7.0) (2026-12-28)
+
+
+### Features
+
+* check the window before a click and notice stuck agents ([71bcce6](https://github.com/coolguy1333/deskhand/commit/71bcce6e5c1baf0e73f1400936cc1119e0a76849))
+* name the window a click is meant for with vc-screen --in ([7839a7d](https://github.com/coolguy1333/deskhand/commit/7839a7d32609f5ffba161c2a8a9a35bfbb4d351b))
+* speak up when a silent agent waits for something that is gone ([b9caacf](https://github.com/coolguy1333/deskhand/commit/b9caacfa4eab16c3652ac45b0ef2e7125416fb87))
+
+
+### Bug Fixes
+
+* missed clicks, focus not given back, stopped subagents shown as running ([b811b6b](https://github.com/coolguy1333/deskhand/commit/b811b6b2c7ec6264ccd0feb4117e4084eebe9819))
+
 ## [1.6.4](https://github.com/coolguy1333/deskhand/compare/v1.6.3...v1.6.4) (2026-12-28)
 
 
