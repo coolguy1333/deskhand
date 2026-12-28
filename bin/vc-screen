@@ -16,6 +16,10 @@
   vc-screen wait 1.5                      wait (only for slow things like a page load; see below)
   vc-screen do click main 300 200 , key ctrl+l , type "example.com" , key enter
                                           several actions in one go, separated by " , " (fastest)
+  vc-screen do --in "Firefox" click ...   only act in this window (its app name, or words from its title; works with
+                                          click, drag, scroll, key and type too). Before each press it checks that this
+                                          window is really on top there (or has the focus) and refuses if it is not.
+                                          ALWAYS use it for games: a game can close or crash between two looks.
   vc-screen windows                       open windows: title, app, screen and position
   vc-screen draw <screen> <circle|box|arrow|underline|label> X Y [W H] [--text "words"] [--ttl 8]
                                           SHOW them something without touching anything: draw on top of their
@@ -528,6 +532,7 @@ class Session:
     """One run of actions: one virtual device, the user's pointer read once and handed back at the end."""
 
     def __init__(self, scr):
+        self.gave_back = None
         self.clicked = False                # an agent picked a window in this run
         self.scr, self.p, self.home, self.touched, self.parked = scr, None, None, [], False
         self.bor = None
@@ -575,6 +580,7 @@ class Session:
             self.bor = borrow.Borrow(target=load_target() if cmd in ("key", "type") else None,
                                      typing=bool(os.environ.get("VC_SCREEN_DIR")))
             self.bor.__enter__()
+            self.took = time.time()
             agent = bool(os.environ.get("VC_SCREEN_DIR"))
             if cmd == "type" and (self.bor.missed or agent and not self.bor.target) or \
                     cmd == "key" and self.bor.missed and not self.desktop_key:
@@ -612,10 +618,56 @@ class Session:
         b, self.bor = self.bor, None
         try:
             b.__exit__(None, None, None)
+            self.gave_back = (b, time.time()) if b.agent else None
         finally:
             picked = not os.environ.get("VC_SCREEN_DIR") or self.clicked or b.target or self.desktop_key
             if save and picked and b.after and b.after.get("id"):
                 save_target(b.after["id"])
+
+    only = os.environ.get("VC_SCREEN_IN", "")     # --in: the window the agent means
+
+    def guard(self, points=None, wid=None):
+        """--in: is that window on top at these points (None: does it have the focus)? A game had crashed, and
+        the click meant for it closed the window behind it. Asked in-process, right before the press (~1 ms)."""
+        if not self.only:
+            return
+        if wid:                                  # keys that go straight into a window that need not have the focus
+            there = [json.loads(x) for x in kwin(
+                "for (const w of workspace.windowList()) if (String(w.internalId) === %s) out(JSON.stringify("
+                "{cls: String(w.resourceClass), title: String(w.caption)}));" % json.dumps(wid))]
+        elif points is None:
+            w = borrow.active()
+            there = [w or {"cls": "", "title": ""}]
+        else:
+            there = [json.loads(x) for x in kwin(
+                "for (const p of %s) { let hit = {cls: '', title: ''}; for (const w of workspace.stackingOrder) { "
+                "const g = w.frameGeometry; if (w.minimized || w.hidden || w.deleted || (w.excludeFromCapture && !w.caption) || "
+                "(w.desktops.length && !w.desktops.includes(workspace.currentDesktop)) || "
+                "p[0] < g.x || p[1] < g.y || p[0] >= g.x + g.width || p[1] >= g.y + g.height) continue; "
+                "hit = {cls: String(w.resourceClass), title: String(w.caption), desk: w.desktopWindow}; } "
+                "out(JSON.stringify(hit)); }" % json.dumps([[float(x), float(y)] for x, y in points]))]
+        want = self.only.lower()
+        bad = [w for w in there if want != w["cls"].lower() and want not in w["title"].lower()]
+        if there and not bad:
+            return
+        w = bad[0] if bad else {"cls": "", "title": ""}
+        what = "the bare desktop" if w.get("desk") else f"[{w['cls']}] {w['title'][:70]}" if w["cls"] or w["title"] else "nothing"
+        if self.p is not None:
+            if self.home:
+                self.p.move(*self.home)
+            self.p.close()
+            self.p = None
+        self.end(save=False)
+        self.refused = True
+        die(f"NOT done: '{self.only}' is not {'on top there' if points else 'the window with the focus'}; {what} is. "
+            "This step and the ones after it were NOT done. Look (vc-screen shot, vc-screen windows) before you go on.")
+
+    BURST = 1.2                             # s: the longest a chain of actions keeps the user's keyboard in one go
+
+    def breathe(self):
+        """Between the steps of a long chain: hand everything back, the next step takes it again."""
+        if self.bor is not None and self.bor.agent and time.time() - self.took > self.BURST:
+            self.end()
 
     def pointer(self):
         if self.p is None:
@@ -648,6 +700,9 @@ class Session:
                      "Double-clicking" if "--double" in flags else "Clicking"}[cmd]
             ghost(scr, gx, gy, label=doing)     # the orange pointer goes first, so it is clear who is acting
             self.last = (gx, gy)
+            spots = [(gx, gy)] + ([to_global(scr, a[0], a[3], a[4])] if cmd == "drag" else [])
+            if cmd != "move" and hands.available() and not self.real:
+                self.guard(spots)
             if self.point(cmd, gx, gy, a, flags, name, doing):
                 return
             self.take(cmd)
@@ -667,6 +722,8 @@ class Session:
                 time.sleep(HOLD)
             self.parked = cmd == "move"
             self.acted_at = (gx, gy)
+            if cmd != "move":
+                self.guard(spots)
             if cmd == "click":
                 code = e.BTN_RIGHT if "--right" in flags else e.BTN_MIDDLE if "--middle" in flags else e.BTN_LEFT
                 ghost(scr, gx, gy, click=True, label=doing)
@@ -698,9 +755,13 @@ class Session:
                     self.desktop_key = True
                 if not self.desktop_key:
                     self.need_window()
+                if ks and not self.real and hands.available():
+                    self.guard(wid=load_target())
                 done = ks and not self.real and hands.available() and self.by_hand("keys", load_target(), ks)
                 if not done:
                     self.take(cmd)
+                    if not self.desktop_key:
+                        self.guard()
                     self.pointer().combo(combo)
                 time.sleep(0.06)
         elif cmd == "type":
@@ -709,12 +770,15 @@ class Session:
                 die("type needs some text")
             self.show_here("Typing")
             self.note_before(self.last_screen())
+            if not self.real and hands.available():
+                self.guard(wid=load_target())
             try:
                 if not self.real and hands.available() and self.by_hand("keys", load_target(), hands.text_keys(text)):
                     return
             except hands.Fallback:
                 pass
             self.take(cmd)
+            self.guard()
             subprocess.run(["/usr/bin/ydotool", "type", "--key-delay", "2", "--escape=0", "--", text], timeout=120)
         elif cmd == "wait":
             time.sleep(min(30.0, float(a[0]) if a else 1.0))
@@ -777,6 +841,10 @@ class Session:
             self._finish(picture)
         finally:
             self.end()
+            if self.gave_back:
+                b, at = self.gave_back
+                time.sleep(max(0.0, at + 0.12 - time.time()))
+                b.recheck()
 
     def _finish(self, picture):
         last_file = os.path.join(RUN, "last-screen")
@@ -799,7 +867,8 @@ class Session:
                 ghost(self.scr, *self.last, label="Looking")   # stays where it acted (excluded from capture)
             else:
                 ghost(self.scr, *middle(self.scr, names[0]), label="Looking")
-            imgs = settled(self.scr, names, 2.0, before=self.before, live=self.live)
+            # still holding the user's keyboard (the user's window covers the agent's): one quick look, then the user gets it back
+            imgs = settled(self.scr, names, 0.35 if self.bor is not None else 2.0, before=self.before, live=self.live)
             save(self.scr, imgs, names, note="  (after the action, once the screen settled)")
             self.report(imgs, names)
 
@@ -895,6 +964,13 @@ def main():
     if not a or a[0] in ("-h", "--help", "help"):
         print(__doc__)
         return
+    Session.only = os.environ.get("VC_SCREEN_IN", "")
+    if a[0] == "--in":                       # --in X do ... = do --in X ...
+        a = a[2:3] + a[:2] + a[3:]
+    if a[1:2] == ["--in"]:
+        if len(a) < 3 or not a[2].strip():
+            die("--in needs the window: its app name or words from its title (vc-screen windows lists them)")
+        Session.only, a = a[2].strip(), a[:1] + a[3:]
     cmd, a = a[0], a[1:]
     no_shot = "--no-shot" in a
     a = [x for x in a if x != "--no-shot"]
@@ -919,6 +995,7 @@ def main():
                 fl = {x for x in part[1:] if x.startswith("--")} if part[0] != "type" else set()
                 args = [x for x in part[1:] if part[0] == "type" or not (
                     x.startswith("--") and not x.lstrip("-").replace(".", "").isdigit())]
+                ses.breathe()
                 ses.run(part[0], args, fl)
                 time.sleep(0.05)
         finally:

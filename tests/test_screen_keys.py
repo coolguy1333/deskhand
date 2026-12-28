@@ -64,5 +64,46 @@ class Keys(unittest.TestCase):
         self.assertFalse(os.path.exists(self.target))
 
 
+class OnlyIn(unittest.TestCase):
+    """--in: a click meant for a game that had closed must not land in the window behind it."""
+    GAME = '{"cls": "steam_app_1", "title": "The Game"}'
+    OTHER = '{"cls": "org.kde.konsole", "title": "Agent: The work"}'
+
+    def session(self, *tops, only="steam_app_1"):
+        s = vs.Session({})
+        s.only, s.done = only, []
+        s.end = lambda save=True: s.done.append(("end", save))
+        self.asked = []
+        p = mock.patch.object(vs, "kwin", lambda js: self.asked.append(js) or list(tops))
+        p.start()
+        self.addCleanup(p.stop)
+        return s
+
+    def test_right_window(self):
+        self.session(self.GAME).guard([(1, 2)])
+        self.session(self.GAME, only="the game").guard([(1, 2)])
+        self.assertEqual(len(self.asked), 1)
+
+    def test_refused_and_everything_handed_back(self):
+        s = self.session(self.OTHER)
+        with self.assertRaises(SystemExit):
+            s.guard([(1, 2)])
+        self.assertEqual((s.done, s.refused), ([("end", False)], True))
+
+    def test_both_ends_of_a_drag(self):
+        with self.assertRaises(SystemExit):
+            self.session(self.GAME, self.OTHER).guard([(1, 2), (3, 4)])
+
+    def test_keys_need_the_focus(self):
+        with mock.patch.object(vs.borrow, "active", lambda: {"id": "x", "cls": "firefox", "title": "Mail"}):
+            with self.assertRaises(SystemExit):
+                self.session().guard()
+            self.session(only="firefox").guard()
+
+    def test_not_asked_without_a_name(self):
+        self.session(self.OTHER, only="").guard([(1, 2)])
+        self.assertEqual(self.asked, [])
+
+
 if __name__ == "__main__":
     unittest.main()
