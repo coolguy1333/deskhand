@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.4](https://github.com/coolguy1333/deskhand/compare/v1.7.3...v1.7.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* treat runs with unchecked actions as finished ([0862ffd](https://github.com/coolguy1333/deskhand/commit/0862ffdf6160422063aa80c24ece1d50430afae9))
+* treat runs with unchecked actions as finished ([cf9b195](https://github.com/coolguy1333/deskhand/commit/cf9b19543aba616e8e0118b9f59849f743a1f927))
+
 ## [1.7.3](https://github.com/coolguy1333/deskhand/compare/v1.7.2...v1.7.3) (2026-12-28)
 
 
