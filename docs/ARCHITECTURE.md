@@ -154,7 +154,9 @@ desk, your screens), worked out from its commands; SSH aliases get display names
 - A yes to "Get … from you" means you do that part yourself. Only a yes to "Use your screen (mouse and keyboard)
   to …", or you asking for your screen, puts a flag file in the agent's folder that lets it click and type on
   your real screens; "go to your own desk" or "I'm using my main monitor" takes it back. Every resume tells the
-  agent plainly whether that is on or off. Setting `agent_screen` (`allow` / `ask`) decides whether agents may
+  agent plainly whether that is on or off. The permission outlives a daemon restart for that one
+  job while it is still going (running, asking, cut off, paused by a usage limit, coming back). It needs both the
+  saved state and the flag file, so taking it back, Escape twice or stopping the agent also holds across a restart. Setting `agent_screen` (`allow` / `ask`) decides whether agents may
   look at your screens without asking.
 - `bin/vc-agent-guard` (a PreToolUse hook) blocks, without that flag, only commands that would actually drive
   your screens (ydotool, xdotool off-desk, wtype, dotool, kdotool, `vc-screen click/type/key/drag/scroll/move/do`),

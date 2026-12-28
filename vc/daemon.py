@@ -462,7 +462,7 @@ class App:
         emergency stop): fast drives on their screens, and agents that clicked or typed on their
         screens in the last 90 s lose that permission and are told to stop and wait. Esc twice with nothing acting
         does nothing (the user presses Esc for their own reasons all the time)."""
-        seen = time.time()
+        seen = time.time() - 15             # pressed while the daemon was restarting: still counts
         while True:
             time.sleep(0.15)
             if not borrow.esc_esc_since(seen):
