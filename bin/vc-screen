@@ -572,7 +572,8 @@ class Session:
     def take(self, cmd):
         """The old way: borrow the real pointer / focus for this burst (only what vc/hands.py cannot do)."""
         if self.bor is None:
-            self.bor = borrow.Borrow(target=load_target() if cmd in ("key", "type") else None)
+            self.bor = borrow.Borrow(target=load_target() if cmd in ("key", "type") else None,
+                                     typing=bool(os.environ.get("VC_SCREEN_DIR")))
             self.bor.__enter__()
             agent = bool(os.environ.get("VC_SCREEN_DIR"))
             if cmd == "type" and (self.bor.missed or agent and not self.bor.target) or \
@@ -766,8 +767,12 @@ class Session:
             if self.home and not self.parked and not os.environ.get("VC_KEEP_POINTER"):   # vc-drive: keep it on the app
                 self.p.move(*self.home)         # hand their pointer back
             self.p.close()
+        # waiting for the picture kept the user's keyboard for a second or more per click. When the user's window does not
+        # cover the agent's (another screen), the user gets everything back first. Otherwise:
         # the picture of the result is taken while the agent's window still has focus (their window going back on
         # top could hide it), then they get everything back
+        if self.bor is not None and not self.bor.hidden_by_mine():
+            self.end()
         try:
             self._finish(picture)
         finally:

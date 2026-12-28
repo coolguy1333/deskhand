@@ -16,6 +16,8 @@ import threading
 import time
 
 HOLD_MAX = 25.0
+TYPING_GAP = 0.9      # s without a key press before an agent may take the focus: never in the middle of a sentence
+TYPING_WAIT = 20.0    # s: the longest an action waits for that
 _DEVS = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand", "his-keyboards")
 RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "deskhand")
 
@@ -192,8 +194,8 @@ def _his_devices(with_mouse=True):
 class Hold:
     """with Hold(): their keyboard and mouse are held for the block; what they pressed is replayed afterwards."""
 
-    def __init__(self, wait_gap=1.5):
-        self.wait_gap = wait_gap
+    def __init__(self, wait_gap=1.5, typing=False):
+        self.wait_gap, self.typing = wait_gap, typing
         self.devs, self.clones, self.buf = [], {}, []
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -205,6 +207,8 @@ class Hold:
         except Exception:  # noqa: BLE001  no evdev / no permission: act without holding
             self.devs = []
             return self
+        if self.typing and idle_ms() < (TYPING_GAP + 1.5) * 1000:   # (the user's last input is noted once a second)
+            self._wait_for_pause()
         # wait for a gap: never cut in while they hold a key or button (mid-word, mid-drag)
         end = time.time() + self.wait_gap
         while time.time() < end and any(self._held(d) for d in self.devs):
@@ -222,6 +226,20 @@ class Hold:
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
         return self
+
+    def _wait_for_pause(self):
+        """Until no key was pressed for TYPING_GAP s. The agent's click used to take the focus between two letters."""
+        fds = {d.fd: d for d in self.devs}
+        end = time.time() + TYPING_WAIT
+        quiet = time.time() + TYPING_GAP
+        while fds and time.time() < min(end, quiet):
+            r, _, _ = select.select(list(fds), [], [], max(0.0, min(end, quiet) - time.time()))
+            for fd in r:
+                try:
+                    if any(ev.type == 1 for ev in fds[fd].read()):
+                        quiet = time.time() + TYPING_GAP
+                except OSError:
+                    fds.pop(fd, None)
 
     @staticmethod
     def _held(d):
@@ -265,30 +283,45 @@ class Hold:
                 except OSError:
                     pass
 
+    def _take_buf(self):
+        """Replay what was pressed so far, in order, into the user's window. -> True when there was something"""
+        with self._lock:
+            buf, self.buf = self.buf, []
+        if not buf:
+            return False
+        new = False
+        for d in self.devs:                                 # a replay keyboard only when the user typed meanwhile
+            if d.path not in self.clones and any(p == d.path for p, *_ in buf):
+                try:
+                    self.clones[d.path] = self._uinput.from_device(d, name="deskhand replay")
+                    new = True
+                except Exception:  # noqa: BLE001
+                    pass
+        if new:
+            time.sleep(0.15)                                # let the compositor take the new device
+        for path, t, c, v in buf:
+            ui = self.clones.get(path)
+            if ui:
+                ui.write(t, c, v)
+                if t == 0:                                  # EV_SYN
+                    time.sleep(0.004)
+        for ui in self.clones.values():
+            ui.syn()
+        return True
+
     def __exit__(self, *exc):
         if not self.devs:
             return False
+        # replay first, let go after: keys pressed during the replay used to overtake the ones before them
+        end = time.time() + 2
+        while time.time() < end and (self._take_buf() or self.clones and any(self._held(d) for d in self.devs)):
+            time.sleep(0.01)
         self._stop.set()
         self.thread.join(1)
         self._release()
-        with self._lock:
-            buf, self.buf = self.buf, []
-        if buf:
-            for d in self.devs:                             # a replay keyboard only when they typed meanwhile
-                if any(p == d.path for p, *_ in buf):
-                    try:
-                        self.clones[d.path] = self._uinput.from_device(d, name="deskhand replay")
-                    except Exception:  # noqa: BLE001
-                        pass
-            time.sleep(0.15)                                # let the compositor take the new device
-            for path, t, c, v in buf:                       # what they pressed meanwhile, in order, into their window
-                ui = self.clones.get(path)
-                if ui:
-                    ui.write(t, c, v)
-                    if t == 0:                             # EV_SYN
-                        time.sleep(0.004)
-            for ui in self.clones.values():
-                ui.syn()
+        if self._take_buf():                                # the last few milliseconds
+            time.sleep(0.05)
+        if self.clones:
             time.sleep(0.1)
         for ui in self.clones.values():
             try:
@@ -347,8 +380,8 @@ class Borrow:
     if they were using the computer. .after = the window that had focus at the end of the block (save it as the next
     target)."""
 
-    def __init__(self, target=None, hold=True):
-        self.target, self.hold = target, Hold() if hold else None
+    def __init__(self, target=None, hold=True, typing=False):
+        self.target, self.hold = target, Hold(typing=typing) if hold else None
         self.mine = self.after = None
         self.missed = False
 
@@ -362,6 +395,15 @@ class Borrow:
             if not self.missed:
                 time.sleep(0.08)
         return self
+
+    def hidden_by_mine(self):
+        """Would the user's own window, once back on top, cover part of the window that has focus now?"""
+        if not self.mine:
+            return False
+        rows = kwin("var a = workspace.activeWindow, l = workspace.windowList(); for (var i = 0; i < l.length; i++) { var w = l[i]; "
+                    f"if (a && w !== a && String(w.internalId) == '{self.mine['id']}') {{ var p = a.frameGeometry, q = w.frameGeometry; "
+                    "if (p.x < q.x + q.width && q.x < p.x + p.width && p.y < q.y + q.height && q.y < p.y + p.height) out('yes'); } }")
+        return rows == ["yes"]
 
     def __exit__(self, *exc):
         try:
