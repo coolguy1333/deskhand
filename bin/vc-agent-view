@@ -1480,8 +1480,13 @@ class View:
         if text:
             self.send(text, now=now and self.running())
 
+    ESC_HELD = 1.0          # s: key repeat starts ~0.6 s after the press, then comes 12 to 25 times a second
+    last_esc = float("-inf")
+
     def escape(self):
         a = self.agent or {}
+        now = time.monotonic()
+        held, self.last_esc = now - self.last_esc < self.ESC_HELD, now
         if self.cur is not self.t:                        # looking at a subagent: back to the agent
             self.cur = self.t
             return
@@ -1494,6 +1499,8 @@ class View:
         if self.text.lstrip().startswith(("/", "!")):     # Esc closes the command menu / bash mode, like Claude Code
             self.text, self.pos = "", 0
             return
+        if held and (a.get("status") == "waiting" or self.running()):
+            return                       # held down (or stuck): never answer or interrupt over and over
         if a.get("status") == "waiting":
             if self.text.strip():
                 self.submit()

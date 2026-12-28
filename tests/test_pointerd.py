@@ -93,6 +93,32 @@ class PointerD(unittest.TestCase):
             except OSError:
                 pass
 
+    def test_a_key_cut_off_half_way_comes_up(self):
+        """The client was killed between Esc down and Esc up; Esc repeated until the 5-minute idle exit."""
+        from evdev import ecodes as e
+        self.assertEqual(self.send([]), b"ok")
+        dev = None
+        for _ in range(50):
+            dev = find_dev()
+            if dev:
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(dev)
+        dev.grab()
+        try:
+            self.assertEqual(self.send([[e.EV_KEY, e.KEY_ESC, 1], [e.EV_SYN, 0, 0]]), b"ok")
+            self.assertIn(e.KEY_ESC, dev.active_keys())
+            self.s.close()
+            end = time.time() + 2
+            while time.time() < end and dev.active_keys():
+                time.sleep(0.005)
+            self.assertEqual(dev.active_keys(), [])
+        finally:
+            try:
+                dev.ungrab()
+            except OSError:
+                pass
+
     def test_bad_message(self):
         self.s.send(b"not json")
         self.assertTrue(self.s.recv(600).startswith(b"err"))
